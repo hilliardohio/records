@@ -18,9 +18,14 @@
      - Email goes through Brevo (BREVO_API_KEY). Every address must confirm by link before
        it receives anything, and every email carries an unsubscribe link.
 
-   Secrets:  OPENGOV_API_KEY, ADMIN_PASSWORD, BREVO_API_KEY, TURNSTILE_SECRET (optional)
-   Vars:     ALLOWED_ORIGIN, PUBLIC_URL, MAIL_FROM, MAIL_FROM_NAME, TURNSTILE_SITE_KEY (optional),
-             ENRICH_BATCH (optional, default 40)
+   Runs on the Workers Free plan: every invocation stays under 50 outbound requests
+   (SUBREQ_BUDGET), and the schedules run from GitHub Actions (.github/workflows/schedule.yml),
+   which POSTs /cron?job=refresh|send with CRON_TOKEN, because the account's 5 Cloudflare
+   cron triggers are used by Ask Clark.
+
+   Secrets:  OPENGOV_API_KEY, ADMIN_PASSWORD, BREVO_API_KEY, CRON_TOKEN, TURNSTILE_SECRET (optional)
+   Vars:     ALLOWED_ORIGIN, PUBLIC_URL, WORKER_URL, MAIL_FROM, MAIL_FROM_NAME,
+             TURNSTILE_SITE_KEY (optional), SUBREQ_BUDGET (optional, default 45)
    KV:       KV                                                                         */
 
 const PLCE_BASE = 'https://api.plce.opengov.com/plce/v2/hilliardoh';
@@ -158,6 +163,7 @@ function ogHeaders(env) { return { Authorization: 'Token ' + env.OPENGOV_API_KEY
 function ogGetter(env, counter) {
   const H = ogHeaders(env);
   return async (p) => {
+    if (counter.max && counter.n >= counter.max) { counter.exhausted = true; const e = new Error('request budget used'); e.budget = true; throw e; }
     counter.n++;
     const r = await fetch(PLCE_BASE + '/' + p, { headers: H });
     let body = null; try { body = r.ok ? await r.json() : null; } catch (e) {}
@@ -243,7 +249,7 @@ async function getSnapshot(env) {
    whose updatedAt changed since they were last read. Runs from cron and /admin. */
 async function refreshOpenGov(env, opts) {
   opts = opts || {};
-  const t0 = Date.now(); const counter = { n: 0 };
+  const t0 = Date.now(); const counter = { n: 0, max: Math.max(10, parseInt(env.SUBREQ_BUDGET || '45', 10)) };
   const get = ogGetter(env, counter);
   const snap = await getSnapshot(env);
   const notes = [];
@@ -274,7 +280,7 @@ async function refreshOpenGov(env, opts) {
         act.forEach(r => listed[r.id] = { r, tid: id });
         if (groups.building.includes(id) || groups.zoning_cert.includes(id)) {
           try {
-            const comp = await listRecords(get, { 'filter[recordTypeID]': String(id), 'filter[status]': 'COMPLETE', 'filter[updatedAt][gte]': since + 'T00:00:00Z' }, 12);
+            const comp = await listRecords(get, { 'filter[recordTypeID]': String(id), 'filter[status]': 'COMPLETE', 'filter[updatedAt][gte]': since + 'T00:00:00Z' }, 4);
             comp.forEach(r => { const a = r.attributes || {}; if (String(a.updatedAt || '') >= since) listed[r.id] = { r, tid: id }; });
           } catch (e) { notes.push('Completed records could not be filtered by date (' + e.message + '); the issued-permits report covers permits that are still active.'); }
         }
@@ -310,8 +316,10 @@ async function refreshOpenGov(env, opts) {
     }
     // 4) enrich a batch
     const batch = Math.max(1, Math.min(200, parseInt(opts.batch || env.ENRICH_BATCH || '40', 10)));
+    const perRecord = 2 + (snap.wfPath ? 1 : 0) + (snap.formsApi ? 1 : 0);
     const todo = Object.values(snap.records).filter(r => r.enrichedAt !== r.updated).sort((x, y) => (y.submitted || '').localeCompare(x.submitted || '')).slice(0, batch);
     async function one(rec) {
+      if (counter.n + perRecord > counter.max) return;      // leave it for the next run
       const row = snap.records[rec.id];
       try {
         const l = await get('records/' + rec.id + '/primary-location');
@@ -329,15 +337,16 @@ async function refreshOpenGov(env, opts) {
       } catch (e) {}
       if (snap.wfPath) { try { const w = await get('records/' + rec.id + '/' + snap.wfPath); if (w.body) Object.assign(row, workflowExtract(w.body)); } catch (e) {} }
       if (snap.formsApi) { try { const f = await get('records/' + rec.id + '/form'); if (f.body) Object.assign(row, formExtract(f.body)); } catch (e) {} }
-      row.enrichedAt = row.updated;
+      if (!counter.exhausted) row.enrichedAt = row.updated;
     }
     const work = todo.slice();
-    await Promise.all(Array.from({ length: 6 }, async () => { while (work.length) await one(work.shift()); }));
+    await Promise.all(Array.from({ length: 3 }, async () => { while (work.length) await one(work.shift()); }));
+    const enrichedNow = todo.filter(r => snap.records[r.id].enrichedAt === snap.records[r.id].updated).length;
     const remaining = Object.values(snap.records).filter(r => r.enrichedAt !== r.updated).length;
     snap.generated = new Date().toISOString();
     snap.pending = remaining; snap.notes = notes.length ? notes : (snap.notes || []);
     await env.KV.put('snap:opengov', JSON.stringify(snap));
-    const result = { ok: true, ms: Date.now() - t0, subrequests: counter.n, records: Object.keys(snap.records).length, enriched_now: todo.length, still_to_read: remaining, forms_api: !!snap.formsApi, workflow_path: snap.wfPath || null, notes };
+    const result = { ok: true, ms: Date.now() - t0, subrequests: counter.n, records: Object.keys(snap.records).length, enriched_now: enrichedNow, still_to_read: remaining, forms_api: !!snap.formsApi, workflow_path: snap.wfPath || null, notes };
     await env.KV.put('snap:last', JSON.stringify(Object.assign({ at: snap.generated }, result)));
     return result;
   } catch (e) {
@@ -454,7 +463,7 @@ async function reportMeetings(env, p) {
   if (bodies.length) ms = ms.filter(m => bodies.some(b => m.body.toLowerCase().includes(b)));
   ms.sort((a, b) => b.date.localeCompare(a.date));
   const notes = [];
-  if (ms.length > 80) { notes.push('Showing the 80 most recent of ' + ms.length + ' meetings. Narrow the dates or boards to see the rest.'); ms = ms.slice(0, 80); }
+  if (ms.length > 40) { notes.push('Showing the 40 most recent of ' + ms.length + ' meetings. Narrow the dates or boards to see the rest.'); ms = ms.slice(0, 40); }
   const work = ms.slice();
   await Promise.all(Array.from({ length: 6 }, async () => {
     while (work.length) {
@@ -486,7 +495,7 @@ async function reportLegislation(env, p) {
   const want = String(p.legis || 'Ordinance,Resolution').split(',').filter(k => LEGIS_ROOTS[k]);
   const fromYm = from.slice(0, 7), toYm = to.slice(0, 7);
   const notes = []; const rows = [];
-  let budget = 120;                                     // folder fetches per report
+  let budget = 40;                                      // folder fetches per report (Free plan: 50 requests per run)
   for (const kind of want) {
     let years;
     try { years = await cwFolder(LEGIS_ROOTS[kind], 21600); budget--; } catch (e) { notes.push(kind + ' library could not be read: ' + e.message); continue; }
@@ -740,21 +749,23 @@ async function handleUnsubscribe(env, t) {
 }
 
 /* Daily at 12:00 UTC: weekly subscriptions go out on Mondays, monthly on the 1st. */
-async function sendDue(env, force) {
-  if ((await env.KV.get('config:paused')) === '1' && !force) return { ok: true, paused: true };
+async function sendDue(env, force, maxSends) {
+  if ((await env.KV.get('config:paused')) === '1' && !force) return { ok: true, paused: true, more: false };
+  maxSends = maxSends || 2;                              // each delivery can use up to ~42 requests on the Free plan
   const today = todayET(); const dow = new Date(today + 'T12:00:00Z').getUTCDay();
-  const idx = await subsIndex(env); const res = { sent: 0, failed: 0, skipped: 0, errors: [] };
+  const idx = await subsIndex(env); const res = { sent: 0, failed: 0, skipped: 0, errors: [], more: false };
   const base = (env.WORKER_URL || '').replace(/\/$/, '');
   for (const t of idx) {
     const s = await env.KV.get('sub:' + t); if (!s) continue;
     const sub = JSON.parse(s);
     const due = sub.confirmed && sub.lastSent !== today && (force || (sub.frequency === 'weekly' && dow === 1) || (sub.frequency === 'monthly' && today.endsWith('-01')));
     if (!due) { res.skipped++; continue; }
+    if (res.sent + res.failed >= maxSends) { res.more = true; break; }
     try { await deliverReport(env, sub.email, sub.dataset, sub.params, base + '/unsubscribe?t=' + t, sub.frequency + ' report'); sub.lastSent = today; sub.fails = 0; res.sent++; }
-    catch (e) { sub.fails = (sub.fails || 0) + 1; res.failed++; res.errors.push(e.message.slice(0, 120)); }
+    catch (e) { sub.fails = (sub.fails || 0) + 1; res.failed++; res.errors.push(e.message.slice(0, 120)); if (sub.fails < 3) sub.lastSent = today; }
     await env.KV.put('sub:' + t, JSON.stringify(sub));
   }
-  await env.KV.put('send:last', JSON.stringify(Object.assign({ at: new Date().toISOString() }, res)));
+  if (res.sent || res.failed) await env.KV.put('send:last', JSON.stringify(Object.assign({ at: new Date().toISOString() }, res)));
   return res;
 }
 
@@ -861,6 +872,14 @@ export default {
         if (!value) return new Response('Not found', { status: 404 });
         return new Response(value, { headers: { 'Content-Type': (metadata && metadata.mime) || 'application/octet-stream', 'Content-Disposition': 'inline; filename="' + String((metadata && metadata.name) || 'document').replace(/"/g, '') + '"', 'Cache-Control': 'public, max-age=3600' } });
       }
+      if (path === '/cron' && request.method === 'POST') {
+        const auth = request.headers.get('Authorization') || '';
+        if (!env.CRON_TOKEN || auth !== 'Bearer ' + env.CRON_TOKEN) return json({ error: 'Not authorized' }, 401);
+        const job = url.searchParams.get('job');
+        if (job === 'refresh') { const r = await refreshOpenGov(env, {}); return json(Object.assign({ more: !!(r.ok && r.still_to_read > 0) }, r), r.ok ? 200 : 500); }
+        if (job === 'send') return json(await sendDue(env, false));
+        return json({ error: 'job must be refresh or send' }, 400);
+      }
       if (path === '/admin') return html(ADMIN_HTML);
       if (path === '/admin/api' && request.method === 'POST') {
         const b = await request.json().catch(() => ({}));
@@ -877,6 +896,8 @@ export default {
       return withCors(json({ error: (e && e.message) || 'Something went wrong', unavailable: true }, 502), ch);
     }
   },
+  // Not used on the Free plan (no Cloudflare crons configured); kept so adding crons in
+  // wrangler.jsonc on a paid plan works without code changes.
   async scheduled(event, env, ctx) {
     if (event.cron === '0 12 * * *') { ctx.waitUntil(sendDue(env, false).then(r => console.log('send', JSON.stringify(r)))); return; }
     ctx.waitUntil(refreshOpenGov(env, {}).then(r => console.log('refresh', JSON.stringify(r))));
@@ -891,8 +912,8 @@ const ADMIN_HTML = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><
 <h2>Status</h2><pre id="st"></pre>
 <h2>OpenGov snapshot</h2><div class="card">
 <button onclick="run('refresh',{relist:true})">Refresh now (re-list records)</button>
-<button class="secondary" onclick="run('refresh',{batch:60})">Read next 60 records</button>
-<p style="font-size:13px">The snapshot refreshes itself every 30 minutes. Each run reads up to ENRICH_BATCH records in detail (default 40), so the first full read takes a few runs.</p>
+<button class="secondary" onclick="run('refresh',{})">Read next records</button>
+<p style="font-size:13px">GitHub Actions refreshes the snapshot every 30 minutes. On the Free plan each run reads about 10 records in detail, so the first full read takes several hours. Clicking "Read next records" speeds it up.</p>
 <label>Record id <input id="rid" size="10" placeholder="e.g. 114789"></label><button class="secondary" onclick="run('probe',{recordId:g('rid')})">Probe API for one record</button>
 <label>Find record types <input id="tq" size="18" placeholder="zoning"></label><button class="secondary" onclick="run('record_types',{q:g('tq')})">List types</button>
 <p><label>Type groups (JSON) <textarea id="types" rows="2" cols="70" placeholder='{"building":[6395,6468],"planning":[6481],"zoning_cert":[],"bza":[6469]}'></textarea></label><button class="secondary" onclick="run('set_types',{types:g('types')||null})">Save type groups</button></p>

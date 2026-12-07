@@ -1,0 +1,44 @@
+# Schedules for the records portal Worker. The Cloudflare account is on the Workers Free
+# plan, whose 5 cron triggers are used by Ask Clark, so GitHub runs the schedule instead.
+# Needs the repository secret CRON_TOKEN, the same value as the Worker's CRON_TOKEN secret.
+# GitHub may run a scheduled job a few minutes late, and it pauses schedules in a public
+# repo after 60 days without a commit (it emails a warning; re-enable on the Actions tab).
+name: Portal schedule
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"   # refresh the OpenGov snapshot
+    - cron: "5 12 * * *"     # send due subscriptions (weekly on Monday, monthly on the 1st)
+  workflow_dispatch:
+    inputs:
+      job:
+        description: "refresh or send"
+        default: "refresh"
+
+permissions: {}
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Call the Worker
+        env:
+          CRON_TOKEN: ${{ secrets.CRON_TOKEN }}
+          WORKER: https://hilliard-records.ralley.workers.dev
+          SCHEDULE: ${{ github.event.schedule }}
+          INPUT_JOB: ${{ inputs.job }}
+        run: |
+          if [ -z "$CRON_TOKEN" ]; then echo "CRON_TOKEN secret is not set"; exit 1; fi
+          job="refresh"
+          if [ "$SCHEDULE" = "5 12 * * *" ]; then job="send"; fi
+          if [ -n "$INPUT_JOB" ]; then job="$INPUT_JOB"; fi
+          # Each call is its own Worker run with its own request budget. Keep calling while
+          # the Worker says there is more to do, up to 6 calls (refresh) or 30 (send).
+          max=6; [ "$job" = "send" ] && max=30
+          for i in $(seq 1 $max); do
+            out=$(curl -sS -X POST -H "Authorization: Bearer $CRON_TOKEN" "$WORKER/cron?job=$job" || true)
+            echo "$out" | head -c 600; echo
+            echo "$out" | grep -q '"more":true' || break
+            sleep 2
+          done

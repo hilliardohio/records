@@ -23,7 +23,8 @@ get them by email once, weekly or monthly. No staff time per request.
 - Only record types OpenGov does not mark private, and only form fields not marked internal, are reported. Everything else is treated as public.
 - Read-only: nothing writes to OpenGov.
 - Every email address confirms by link before it receives anything. Every scheduled email has an unsubscribe link.
-- Public traffic reads a KV snapshot; only the 30-minute cron calls OpenGov.
+- Public traffic reads a KV snapshot; only the scheduled refresh calls OpenGov.
+- Built for the Cloudflare Workers **Free** plan: each run makes at most 45 outbound requests (`SUBREQ_BUDGET`), and the schedules run from GitHub Actions (`.github/workflows/schedule.yml`), because Ask Clark uses the account's 5 Cloudflare cron triggers.
 
 ## Setup (one time)
 
@@ -34,6 +35,7 @@ get them by email once, weekly or monthly. No staff time per request.
    - `OPENGOV_API_KEY`: the same key Ask Clark uses.
    - `ADMIN_PASSWORD`: any strong password.
    - `BREVO_API_KEY`: see email below.
+   - `CRON_TOKEN`: a long random string you make up (for example from a password generator). Add the **same value** in GitHub: this repo, Settings, Secrets and variables, Actions, New repository secret, name `CRON_TOKEN`. GitHub Actions uses it to run the schedules.
    - Optional `TURNSTILE_SECRET` plus var `TURNSTILE_SITE_KEY` to add a "verify you are human" check to the email form.
 5. **Email (free, for testing):**
    1. Create a free mailbox for the sender, for example a new Gmail address used only for this.
@@ -42,7 +44,8 @@ get them by email once, weekly or monthly. No staff time per request.
    4. In Brevo, SMTP & API, API Keys: create a key, save it as the `BREVO_API_KEY` secret.
    5. Put the mailbox in `MAIL_FROM` in `wrangler.jsonc`.
    Brevo rewrites a Gmail sender to one of its own addresses, and some messages may land in spam. That is fine for testing. For production, have IT authenticate a hilliardohio.gov sender in Brevo (or use Microsoft 365) and change `MAIL_FROM`.
-6. **First run:** open /admin, sign in, click **Refresh now**. Then click **Read next 60 records** until "still_to_read" is 0, or let the cron do it.
+6. **First run:** open /admin, sign in, click **Refresh now**. Then click **Read next records** a few times, or let the schedule finish it (about 10 records per call, up to 6 calls every 30 minutes).
+   GitHub pauses scheduled workflows in a public repo after 60 days without a commit and emails a warning; re-enable it on the Actions tab.
 7. **Check the API shape once:** on /admin, enter one real record id in **Probe API for one record**. Confirm `workflow-steps` (or another path) returns 200. Check that the issue step's name contains "issu". The issued and not-yet-issued reports depend on it.
 
 ## Things to check after the first refresh

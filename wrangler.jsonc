@@ -17,10 +17,8 @@
     { "binding": "KV", "id": "ad3c36a68b54431e98fb3a4d5396a2c3" }
   ],
 
-  // Times are UTC. "*/30" refreshes the OpenGov snapshot in small batches.
-  // "0 12" (7 a.m. Eastern in winter, 8 a.m. in summer) sends weekly subscriptions on
-  // Mondays and monthly ones on the 1st.
-  "triggers": { "crons": ["*/30 * * * *", "0 12 * * *"] },
+  // No Cloudflare cron triggers: the Free plan allows 5 per account and Ask Clark uses
+  // them all. GitHub Actions (.github/workflows/schedule.yml) calls POST /cron instead.
 
   "vars": {
     "ALLOWED_ORIGIN": "https://hilliardohio.github.io",
@@ -30,8 +28,7 @@
     // hilliardohio.gov address once IT authenticates the domain in Brevo.
     "MAIL_FROM": "PASTE_VERIFIED_SENDER_EMAIL_HERE",
     "MAIL_FROM_NAME": "Hilliard Public Records Portal (test)",
-    // Records read in detail per 30-minute run. 40 suits the Workers Paid plan;
-    // use 10 on the Free plan (50 outbound requests per run).
-    "ENRICH_BATCH": "40"
+    // Outbound requests one run may make. The Free plan allows 50.
+    "SUBREQ_BUDGET": "45"
   }
 }
