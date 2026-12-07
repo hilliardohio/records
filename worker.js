@@ -489,16 +489,20 @@ async function reportOpenGov(env, ds, p) {
       status: r.currentStep ? 'In review: ' + r.currentStep : (r.status === 'ACTIVE' ? 'Pending' : r.status)
     }));
   } else {
-    if (!snap.wfPath) notes.push('Issued dates come from the permit\'s issue step in the OpenGov workflow, which the API did not return, so this report is empty until that is resolved.');
-    const list = recs.filter(r => r.issuedOn && r.issuedOn >= from && r.issuedOn <= to).sort((a, b) => (b.issuedOn || '').localeCompare(a.issuedOn || ''));
+    // Until OpenGov's API shows the issue step, list by date submitted: the same basis the
+    // City's own monthly Dodge/Census report uses (Dan, 2026-12-07).
+    const bySubmitted = !snap.wfPath;
+    const dateOf = r => bySubmitted ? r.submitted : r.issuedOn;
+    if (bySubmitted) notes.push('OpenGov\'s API does not show when a permit was issued yet, so this report lists building permits by the date the application was submitted, the same basis as the City\'s monthly Dodge and Census report. It will switch to the issued date once OpenGov provides it.');
+    const list = recs.filter(r => dateOf(r) && dateOf(r) >= from && dateOf(r) <= to).sort((a, b) => (dateOf(b) || '').localeCompare(dateOf(a) || ''));
     columns = [
-      { key: 'number', label: 'Record #', link: 'url' }, { key: 'issued', label: 'Issued date', type: 'date' }, { key: 'type', label: 'Permit type' },
+      { key: 'number', label: 'Record #', link: 'url' }, { key: 'issued', label: bySubmitted ? 'Date submitted' : 'Issued date', type: 'date' }, { key: 'type', label: 'Permit type' },
       { key: 'address', label: 'Address' }, { key: 'parcel', label: 'Parcel' }, { key: 'description', label: 'Description of work' },
       { key: 'cost', label: 'Project cost', type: 'money' }, { key: 'area', label: 'Area (sq ft)', type: 'number' }, { key: 'units', label: 'Residential units', type: 'number' },
       { key: 'owner', label: 'Owner or applicant' }, { key: 'contractor', label: 'Contractor' }, { key: 'category', label: 'Report category' }
     ];
     rows = list.map(r => ({
-      number: r.number, url: link(r), issued: r.issuedOn, type: r.typeName, address: r.addr || [r.streetNo, r.streetName].filter(Boolean).join(' '), parcel: r.parcel || '',
+      number: r.number, url: link(r), issued: dateOf(r), type: r.typeName, address: r.addr || [r.streetNo, r.streetName].filter(Boolean).join(' '), parcel: r.parcel || '',
       description: r.projectType || r.desc || r.recDesc || '', cost: num(r.valuation), area: num(r.area), units: num(r.units),
       owner: r.owner || r.applicantCompany || r.applicant || '', contractor: r.contractor || '', category: categoryOf(r)
     }));
