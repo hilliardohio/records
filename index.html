@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Public Records Portal | City of Hilliard, Ohio</title>
+<meta name="description" content="Build your own report of City of Hilliard permit applications, zoning cases, issued permits, meetings, legislation and bid documents. Download it or have it emailed on a schedule.">
+<style>
+  :root { --navy:#0b3d5c; --blue:#0b5c8a; --ink:#1f2937; --muted:#6b7280; --line:#e5e7eb; --bg:#f6f8fa; --ok:#166534; --err:#b91c1c; }
+  * { box-sizing: border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; font-family: "Segoe UI", Arial, Helvetica, sans-serif; color:var(--ink); background:var(--bg); line-height:1.45; }
+  a { color:var(--blue); }
+  header { background:var(--navy); color:#fff; padding:18px 20px; }
+  header .wrap { display:flex; align-items:baseline; gap:14px; flex-wrap:wrap; }
+  header h1 { margin:0; font-size:22px; font-weight:600; }
+  header p { margin:0; opacity:.85; font-size:14px; }
+  .wrap { max-width:1200px; margin:0 auto; }
+  main { padding:18px 20px 40px; }
+  h2 { font-size:17px; color:var(--navy); margin:0 0 10px; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(250px,1fr)); gap:10px; }
+  .tile { background:#fff; border:1px solid var(--line); border-radius:10px; padding:12px 14px; cursor:pointer; text-align:left; font:inherit; color:inherit; }
+  .tile:hover { border-color:#9fb6c8; }
+  .tile[aria-pressed="true"] { border:2px solid var(--blue); padding:11px 13px; box-shadow:0 1px 4px rgba(11,92,138,.15); }
+  .tile b { display:block; color:var(--navy); margin-bottom:3px; }
+  .tile span { font-size:13px; color:var(--muted); }
+  .tile small { display:block; margin-top:6px; font-size:12px; color:#64748b; }
+  section.panel { background:#fff; border:1px solid var(--line); border-radius:10px; padding:16px; margin-top:16px; }
+  .row { display:flex; flex-wrap:wrap; gap:14px; align-items:flex-end; }
+  label.f { display:flex; flex-direction:column; font-size:13px; color:#374151; gap:4px; }
+  select, input[type=date], input[type=email] { font:inherit; padding:7px 9px; border:1px solid #cbd5e1; border-radius:7px; background:#fff; min-width:150px; }
+  fieldset { border:1px solid var(--line); border-radius:8px; padding:8px 12px; margin:0; }
+  legend { font-size:13px; color:#374151; padding:0 4px; }
+  .checks { display:flex; flex-wrap:wrap; gap:6px 16px; max-height:140px; overflow:auto; font-size:14px; }
+  button.btn { font:inherit; background:var(--navy); color:#fff; border:0; border-radius:7px; padding:8px 14px; cursor:pointer; }
+  button.btn:disabled { opacity:.5; cursor:default; }
+  button.btn.alt, a.btn.alt { background:#fff; color:var(--navy); border:1px solid #9fb6c8; text-decoration:none; display:inline-block; font-size:15px; border-radius:7px; padding:7px 13px; }
+  .actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:12px 0 6px; }
+  .meta { font-size:13px; color:var(--muted); }
+  .notes { background:#fffbea; border:1px solid #f2e2a4; border-radius:8px; padding:8px 12px; font-size:13px; margin:10px 0; }
+  .notes p { margin:3px 0; }
+  .tablewrap { overflow:auto; max-height:70vh; border:1px solid var(--line); border-radius:8px; }
+  table { border-collapse:collapse; width:100%; font-size:13.5px; background:#fff; }
+  th, td { text-align:left; padding:7px 9px; border-bottom:1px solid #eef0f3; vertical-align:top; }
+  th { position:sticky; top:0; background:#eef3f7; color:#0f2f45; font-weight:600; white-space:nowrap; }
+  td.num, td.nw { text-align:right; white-space:nowrap; }
+  td.nw { text-align:left; }
+  tbody tr:nth-child(even) td { background:#fafbfc; }
+  .summary { margin:10px 0 16px; max-width:640px; }
+  .msg { font-size:14px; margin-top:8px; }
+  .msg.ok { color:var(--ok); } .msg.err { color:var(--err); }
+  .emailbox { display:none; margin-top:10px; padding:12px; border:1px dashed #9fb6c8; border-radius:8px; }
+  .emailbox.open { display:block; }
+  footer { font-size:13px; color:var(--muted); padding:0 20px 30px; }
+  .empty { padding:24px; color:var(--muted); text-align:center; }
+  .sr { position:absolute; left:-9999px; }
+  @media print {
+    header, #pick, #filters, .actions, .emailbox, footer, .noprint { display:none !important; }
+    body { background:#fff; }
+    section.panel { border:0; padding:0; margin:0; }
+    .tablewrap { max-height:none; overflow:visible; border:0; }
+    th { position:static; }
+    #printhead { display:block !important; }
+  }
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <h1>City of Hilliard Public Records Portal</h1>
+  <p>Build a report, download it, or get it by email on a schedule.</p>
+</div></header>
+
+<main class="wrap">
+  <section id="pick">
+    <h2>1. Choose a report</h2>
+    <div class="grid" id="tiles"><div class="empty">Loading reports…</div></div>
+  </section>
+
+  <section class="panel" id="filters" hidden>
+    <h2>2. Set the dates and filters</h2>
+    <div class="row">
+      <label class="f">Period
+        <select id="range"></select>
+      </label>
+      <label class="f" id="fromWrap" hidden>From <input type="date" id="from"></label>
+      <label class="f" id="toWrap" hidden>To <input type="date" id="to"></label>
+      <fieldset id="typesBox" hidden><legend>Record types</legend><div class="checks" id="types"></div></fieldset>
+      <fieldset id="bodiesBox" hidden><legend>Boards (none checked = all)</legend><div class="checks" id="bodies"></div></fieldset>
+      <fieldset id="legisBox" hidden><legend>Legislation</legend><div class="checks">
+        <label><input type="checkbox" name="legis" value="Ordinance" checked> Ordinances</label>
+        <label><input type="checkbox" name="legis" value="Resolution" checked> Resolutions</label>
+      </div></fieldset>
+      <button class="btn" id="run">Show report</button>
+    </div>
+  </section>
+
+  <section class="panel" id="result" hidden>
+    <div id="printhead" style="display:none"><b>City of Hilliard Public Records Portal</b></div>
+    <h2 id="rtitle"></h2>
+    <div class="meta" id="rmeta"></div>
+    <div class="actions">
+      <a class="btn alt" id="dlx" href="#">Download Excel</a>
+      <a class="btn alt" id="dlc" href="#">Download CSV</a>
+      <button class="btn alt" id="pdf" type="button">Print or save as PDF</button>
+      <button class="btn" id="mailBtn" type="button">Email me this report</button>
+    </div>
+    <div class="emailbox" id="emailbox">
+      <div class="row">
+        <label class="f">Your email <input type="email" id="email" autocomplete="email" placeholder="name@example.com"></label>
+        <label class="f">Send
+          <select id="freq">
+            <option value="once">Once, now</option>
+            <option value="weekly">Every Monday</option>
+            <option value="monthly">On the 1st of each month</option>
+          </select>
+        </label>
+        <div id="ts"></div>
+        <button class="btn" id="send" type="button">Send</button>
+      </div>
+      <p class="meta" id="freqHint">You confirm your address once by clicking a link in an email. Every scheduled email has an unsubscribe link.</p>
+      <div class="msg" id="mailMsg" role="status"></div>
+    </div>
+    <div class="notes" id="notes" hidden></div>
+    <div id="summary"></div>
+    <div class="tablewrap" id="tablewrap"></div>
+  </section>
+</main>
+
+<footer class="wrap">
+  <p>Reports are built from the City's public systems: OpenGov Permitting &amp; Licensing, CivicWeb (agendas, minutes and legislation), and hilliardohio.gov. Each record links to its source. Downloads are free.</p>
+  <p>For records that are not available here, contact the City's records custodian at <a href="mailto:publicrecords@hilliardohio.gov">publicrecords@hilliardohio.gov</a>. Permit records can also be looked up one at a time at <a href="https://hilliardoh.portal.opengov.com/search">hilliardoh.portal.opengov.com</a>.</p>
+</footer>
+
+<script>
+const WORKER = 'https://hilliard-records.ralley.workers.dev';   // the Cloudflare Worker that serves the data
+const $ = id => document.getElementById(id);
+let CONFIG = null, current = null, lastReport = null, tsWidget = null;
+const params = new URLSearchParams(location.search);
+
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c])); }
+const money = v => v == null || v === '' ? '' : Number(v).toLocaleString('en-US', { style:'currency', currency:'USD', maximumFractionDigits: 0 });
+const number = v => v == null || v === '' ? '' : Number(v).toLocaleString('en-US');
+
+async function init() {
+  try {
+    const r = await fetch(WORKER + '/api/config');
+    CONFIG = await r.json();
+  } catch (e) {
+    $('tiles').innerHTML = '<div class="empty">The records service is not reachable right now. Please try again later.</div>';
+    return;
+  }
+  $('tiles').innerHTML = CONFIG.datasets.map(d => '<button class="tile" type="button" aria-pressed="false" data-id="' + d.id + '"><b>' + esc(d.title) + '</b><span>' + esc(d.blurb) + '</span><small>Source: ' + esc(d.source) + '</small></button>').join('');
+  document.querySelectorAll('.tile').forEach(t => t.addEventListener('click', () => choose(t.dataset.id, true)));
+  const sel = $('range');
+  sel.innerHTML = Object.entries(CONFIG.ranges).map(([k, v]) => '<option value="' + k + '">' + esc(v) + '</option>').join('');
+  sel.addEventListener('change', syncRange);
+  if (!CONFIG.emailReady) { $('mailBtn').disabled = true; $('mailBtn').title = 'Email delivery is being set up'; }
+  if (CONFIG.turnstileSiteKey) {
+    const s = document.createElement('script'); s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'; s.async = true; document.head.appendChild(s);
+  }
+  const want = params.get('report');
+  if (want && CONFIG.datasets.some(d => d.id === want)) {
+    choose(want, false);
+    ['range', 'from', 'to'].forEach(k => { if (params.get(k)) $(k).value = params.get(k); });
+    syncRange();
+    run(true);
+  }
+}
+
+function choose(id, reset) {
+  current = CONFIG.datasets.find(d => d.id === id);
+  document.querySelectorAll('.tile').forEach(t => t.setAttribute('aria-pressed', String(t.dataset.id === id)));
+  $('filters').hidden = false;
+  $('result').hidden = true;
+  if (reset || !params.get('range')) $('range').value = current.defaultRange;
+  // Upcoming meetings make sense; other reports look back.
+  [...$('range').options].forEach(o => o.hidden = (o.value === 'next_30d' && id !== 'meetings'));
+  $('typesBox').hidden = !current.filters.includes('types');
+  $('bodiesBox').hidden = !current.filters.includes('bodies');
+  $('legisBox').hidden = !current.filters.includes('legis');
+  $('types').innerHTML = '<span class="meta">Shown after the first run</span>';
+  $('bodies').innerHTML = '<span class="meta">Shown after the first run</span>';
+  syncRange();
+  if (reset) $('filters').scrollIntoView({ behavior:'smooth', block:'nearest' });
+}
+function syncRange() { const c = $('range').value === 'custom'; $('fromWrap').hidden = !c; $('toWrap').hidden = !c; }
+
+function query() {
+  const q = { dataset: current.id, range: $('range').value };
+  if (q.range === 'custom') { q.from = $('from').value; q.to = $('to').value; }
+  const t = [...document.querySelectorAll('#types input:checked')].map(i => i.value);
+  const all = document.querySelectorAll('#types input').length;
+  if (t.length && t.length < all) q.types = t.join(',');
+  else if (params.get('types') && !all) q.types = params.get('types');
+  const b = [...document.querySelectorAll('#bodies input:checked')].map(i => i.value);
+  if (b.length) q.bodies = b.join(',');
+  else if (params.get('bodies') && !document.querySelectorAll('#bodies input').length) q.bodies = params.get('bodies');
+  if (current.filters.includes('legis')) q.legis = [...document.querySelectorAll('input[name=legis]:checked')].map(i => i.value).join(',') || 'Ordinance,Resolution';
+  return q;
+}
+
+async function run(fromUrl) {
+  if (!current) return;
+  const q = query();
+  if (q.range === 'custom' && (!q.from || !q.to)) { alert('Choose both dates.'); return; }
+  $('run').disabled = true; $('run').textContent = 'Loading…';
+  $('result').hidden = false; $('tablewrap').innerHTML = '<div class="empty">Building the report…</div>';
+  $('summary').innerHTML = ''; $('notes').hidden = true; $('rtitle').textContent = current.title; $('rmeta').textContent = '';
+  try {
+    const r = await fetch(WORKER + '/api/report?' + new URLSearchParams(q));
+    const rep = await r.json();
+    if (rep.error) throw new Error(rep.error);
+    lastReport = { q, rep };
+    render(rep, q);
+    const share = new URLSearchParams(Object.assign({ report: q.dataset }, q)); share.delete('dataset');
+    history.replaceState(null, '', '?' + share);
+  } catch (e) {
+    $('tablewrap').innerHTML = '<div class="empty">This report could not be built right now (' + esc(e.message) + '). Please try again in a few minutes.</div>';
+  } finally { $('run').disabled = false; $('run').textContent = 'Show report'; }
+}
+
+function render(rep, q) {
+  $('rtitle').textContent = rep.title;
+  const asOf = rep.asOf ? new Date(rep.asOf).toLocaleString('en-US', { dateStyle:'medium', timeStyle:'short' }) : 'unknown';
+  $('rmeta').textContent = fmtDate(rep.from) + ' to ' + fmtDate(rep.to) + ' · ' + rep.rows.length + ' rows · Source: ' + rep.source + ' · Data as of ' + asOf;
+  const api = WORKER + '/api/report?' + new URLSearchParams(q);
+  $('dlx').href = api + '&format=xlsx'; $('dlc').href = api + '&format=csv';
+  if (rep.typeOptions && !document.querySelectorAll('#types input').length) {
+    const picked = (q.types || '').split(',').filter(Boolean);
+    $('types').innerHTML = rep.typeOptions.map(t => '<label><input type="checkbox" value="' + t.id + '"' + (!picked.length || picked.includes(String(t.id)) ? ' checked' : '') + '> ' + esc(t.name) + '</label>').join('');
+  }
+  if (rep.bodyOptions && !document.querySelectorAll('#bodies input').length) {
+    const picked = (q.bodies || '').toLowerCase().split(',').filter(Boolean);
+    $('bodies').innerHTML = rep.bodyOptions.map(b => '<label><input type="checkbox" value="' + esc(b) + '"' + (picked.some(p => b.toLowerCase().includes(p)) ? ' checked' : '') + '> ' + esc(b) + '</label>').join('') || '<span class="meta">No meetings in this period</span>';
+  }
+  if (rep.notes && rep.notes.length) { $('notes').hidden = false; $('notes').innerHTML = rep.notes.map(n => '<p>' + linkify(esc(n)) + '</p>').join(''); }
+  if (rep.summary) $('summary').innerHTML = '<div class="summary tablewrap">' + table(rep.summary.columns, rep.summary.rows) + '</div>';
+  $('tablewrap').innerHTML = rep.rows.length ? table(rep.columns, rep.rows) : '<div class="empty">No records match these dates and filters.</div>';
+}
+function fmtDate(s) { if (!s) return ''; const d = new Date(s + 'T12:00:00'); return isNaN(d) ? s : d.toLocaleDateString('en-US', { month:'short', day:'numeric', year:'numeric' }); }
+function linkify(s) { return s.replace(/https:\/\/[^\s<]+/g, u => '<a href="' + u + '" target="_blank" rel="noopener">' + u + '</a>'); }
+function table(cols, rows) {
+  const head = '<tr>' + cols.map(c => '<th scope="col">' + esc(c.label) + '</th>').join('') + '</tr>';
+  const body = rows.map(r => '<tr>' + cols.map(c => {
+    let v = r[c.key];
+    const cls = (c.type === 'money' || c.type === 'number') ? ' class="num"' : '';
+    if (c.type === 'money') v = money(v); else if (c.type === 'number') v = number(v); else if (c.type === 'date') v = fmtDate(v);
+    if (c.link) { const href = r[c.link]; if (!href) return '<td' + cls + '>' + (c.text ? '' : esc(v)) + '</td>'; return '<td' + (cls || ' class="nw"') + '><a href="' + esc(href) + '" target="_blank" rel="noopener">' + esc(c.text || v || 'Open') + '</a></td>'; }
+    return '<td' + cls + '>' + esc(v) + '</td>';
+  }).join('') + '</tr>').join('');
+  return '<table><thead>' + head + '</thead><tbody>' + body + '</tbody></table>';
+}
+
+$('run').addEventListener('click', () => run(false));
+$('pdf').addEventListener('click', () => window.print());
+$('mailBtn').addEventListener('click', () => {
+  $('emailbox').classList.toggle('open');
+  if (CONFIG.turnstileSiteKey && window.turnstile && tsWidget == null) tsWidget = window.turnstile.render('#ts', { sitekey: CONFIG.turnstileSiteKey });
+});
+$('freq').addEventListener('change', () => {
+  const f = $('freq').value;
+  $('freqHint').textContent = f === 'once' ? 'You confirm your address once by clicking a link in an email.' :
+    'Each ' + (f === 'weekly' ? 'Monday' : 'month') + ' you get this report for the period you chose (for example "Last 7 days"). Pick a relative period, not custom dates. Every email has an unsubscribe link.';
+});
+$('send').addEventListener('click', async () => {
+  if (!lastReport) return;
+  const email = $('email').value.trim(), freq = $('freq').value;
+  const msg = $('mailMsg'); msg.className = 'msg'; msg.textContent = 'Sending…';
+  const body = { email, dataset: lastReport.q.dataset, params: lastReport.q, frequency: freq };
+  if (CONFIG.turnstileSiteKey && window.turnstile && tsWidget != null) body.turnstile = window.turnstile.getResponse(tsWidget);
+  try {
+    const r = await fetch(WORKER + (freq === 'once' ? '/api/email' : '/api/subscribe'), { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify(body) });
+    const d = await r.json();
+    if (d.error) throw new Error(d.error);
+    msg.className = 'msg ok'; msg.textContent = d.message;
+  } catch (e) { msg.className = 'msg err'; msg.textContent = e.message; }
+  if (window.turnstile && tsWidget != null) window.turnstile.reset(tsWidget);
+});
+init();
+</script>
+</body>
+</html>

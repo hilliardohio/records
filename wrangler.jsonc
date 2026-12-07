@@ -1,0 +1,37 @@
+{
+  // Cloudflare Worker for the City of Hilliard Public Records Portal.
+  // Cloudflare reads this file on every Git deploy: a KV binding or plain-text variable
+  // that is NOT listed here is removed from the Worker. Secrets (OPENGOV_API_KEY,
+  // ADMIN_PASSWORD, BREVO_API_KEY, TURNSTILE_SECRET) are stored encrypted on the Worker,
+  // survive deploys, and must never appear in this public repo.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "hilliard-records",
+  "main": "worker.js",
+  "compatibility_date": "2026-08-26",
+  "workers_dev": true,
+  "observability": { "enabled": true },
+
+  // Snapshot of OpenGov records, subscriptions, confirmed addresses and uploaded bid files.
+  // Create the namespace (Workers & Pages -> KV -> Create, name RECORDS_KV) and paste its id.
+  "kv_namespaces": [
+    { "binding": "KV", "id": "PASTE_RECORDS_KV_NAMESPACE_ID_HERE" }
+  ],
+
+  // Times are UTC. "*/30" refreshes the OpenGov snapshot in small batches.
+  // "0 12" (7 a.m. Eastern in winter, 8 a.m. in summer) sends weekly subscriptions on
+  // Mondays and monthly ones on the 1st.
+  "triggers": { "crons": ["*/30 * * * *", "0 12 * * *"] },
+
+  "vars": {
+    "ALLOWED_ORIGIN": "https://hilliardohio.github.io",
+    "PUBLIC_URL": "https://hilliardohio.github.io/records/",
+    "WORKER_URL": "https://hilliard-records.ralley.workers.dev",
+    // Test sender: the address verified in Brevo (see README). Switch to a
+    // hilliardohio.gov address once IT authenticates the domain in Brevo.
+    "MAIL_FROM": "PASTE_VERIFIED_SENDER_EMAIL_HERE",
+    "MAIL_FROM_NAME": "Hilliard Public Records Portal (test)",
+    // Records read in detail per 30-minute run. 40 suits the Workers Paid plan;
+    // use 10 on the Free plan (50 outbound requests per run).
+    "ENRICH_BATCH": "40"
+  }
+}
