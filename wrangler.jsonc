@@ -14,7 +14,7 @@
   // Snapshot of OpenGov records, subscriptions, confirmed addresses and uploaded bid files.
   // Create the namespace (Workers & Pages -> KV -> Create, name RECORDS_KV) and paste its id.
   "kv_namespaces": [
-    { "binding": "KV", "id": "PASTE_RECORDS_KV_NAMESPACE_ID_HERE" }
+    { "binding": "KV", "id": "ad3c36a68b54431e98fb3a4d5396a2c3" }
   ],
 
   // Times are UTC. "*/30" refreshes the OpenGov snapshot in small batches.
