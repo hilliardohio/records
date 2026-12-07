@@ -46,7 +46,8 @@
   td.num, td.nw { text-align:right; white-space:nowrap; }
   td.nw { text-align:left; }
   tbody tr:nth-child(even) td { background:#fafbfc; }
-  .summary { margin:10px 0 16px; max-width:640px; }
+  .summary { margin:16px 0; max-width:640px; }
+  .summary > summary { cursor:pointer; font-weight:600; margin-bottom:8px; }
   .msg { font-size:14px; margin-top:8px; }
   .msg.ok { color:var(--ok); } .msg.err { color:var(--err); }
   .emailbox { display:none; margin-top:10px; padding:12px; border:1px dashed #9fb6c8; border-radius:8px; }
@@ -121,8 +122,8 @@
       <div class="msg" id="mailMsg" role="status"></div>
     </div>
     <div class="notes" id="notes" hidden></div>
-    <div id="summary"></div>
     <div class="tablewrap" id="tablewrap"></div>
+    <div id="summary"></div>
   </section>
 </main>
 
@@ -234,7 +235,7 @@ function render(rep, q) {
     $('bodies').innerHTML = rep.bodyOptions.map(b => '<label><input type="checkbox" value="' + esc(b) + '"' + (picked.some(p => b.toLowerCase().includes(p)) ? ' checked' : '') + '> ' + esc(b) + '</label>').join('') || '<span class="meta">No meetings in this period</span>';
   }
   if (rep.notes && rep.notes.length) { $('notes').hidden = false; $('notes').innerHTML = rep.notes.map(n => '<p>' + linkify(esc(n)) + '</p>').join(''); }
-  if (rep.summary) $('summary').innerHTML = '<div class="summary tablewrap">' + table(rep.summary.columns, rep.summary.rows) + '</div>';
+  if (rep.summary) $('summary').innerHTML = '<details class="summary"><summary>Summary by category (as used for the Dodge, Census and Auditor reports)</summary><div class="tablewrap">' + table(rep.summary.columns, rep.summary.rows) + '</div></details>';
   $('tablewrap').innerHTML = rep.rows.length ? table(rep.columns, rep.rows) : '<div class="empty">No records match these dates and filters.</div>';
 }
 function fmtDate(s) { if (!s) return ''; const d = new Date(s + 'T12:00:00'); return isNaN(d) ? s : d.toLocaleDateString('en-US', { month:'short', day:'numeric', year:'numeric' }); }

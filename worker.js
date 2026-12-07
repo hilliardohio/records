@@ -82,7 +82,7 @@ const DATASETS = {
   },
   issued_permits: {
     title: 'Building permits issued',
-    blurb: 'Building permits issued in the period, with the category summary used for the Dodge, Census, Auditor and Park Binn monthly reports.',
+    blurb: 'Every building permit issued in the period, with its address, permit type, description, cost and owner or applicant. A summary by category (as used for the Dodge, Census, Auditor and Park Binn reports) is included below the list and in the Excel file.',
     source: 'OpenGov Permitting & Licensing', kind: 'opengov', defaultRange: 'last_month',
     filters: ['types'], typeGroups: ['building', 'zoning_cert']
   },
@@ -492,15 +492,15 @@ async function reportOpenGov(env, ds, p) {
     if (!snap.wfPath) notes.push('Issued dates come from the permit\'s issue step in the OpenGov workflow, which the API did not return, so this report is empty until that is resolved.');
     const list = recs.filter(r => r.issuedOn && r.issuedOn >= from && r.issuedOn <= to).sort((a, b) => (b.issuedOn || '').localeCompare(a.issuedOn || ''));
     columns = [
-      { key: 'category', label: 'Category' }, { key: 'type', label: 'Permit/Record type' }, { key: 'issued', label: 'Issued date', type: 'date' },
-      { key: 'area', label: 'Area (sq ft)', type: 'number' }, { key: 'cost', label: 'Project cost', type: 'money' },
-      { key: 'streetNo', label: 'Street #' }, { key: 'streetName', label: 'Street name' }, { key: 'number', label: 'Record #', link: 'url' },
-      { key: 'parcel', label: 'MBL/Parcel' }, { key: 'owner', label: 'Owner or applicant' }, { key: 'description', label: 'Description of work' },
-      { key: 'units', label: 'Residential units', type: 'number' }
+      { key: 'number', label: 'Record #', link: 'url' }, { key: 'issued', label: 'Issued date', type: 'date' }, { key: 'type', label: 'Permit type' },
+      { key: 'address', label: 'Address' }, { key: 'parcel', label: 'Parcel' }, { key: 'description', label: 'Description of work' },
+      { key: 'cost', label: 'Project cost', type: 'money' }, { key: 'area', label: 'Area (sq ft)', type: 'number' }, { key: 'units', label: 'Residential units', type: 'number' },
+      { key: 'owner', label: 'Owner or applicant' }, { key: 'contractor', label: 'Contractor' }, { key: 'category', label: 'Report category' }
     ];
     rows = list.map(r => ({
-      category: categoryOf(r), type: r.typeName, issued: r.issuedOn, area: num(r.area), cost: num(r.valuation), streetNo: r.streetNo || '', streetName: r.streetName || '',
-      number: r.number, url: link(r), parcel: r.parcel || '', owner: r.owner || r.applicantCompany || r.applicant || '', description: r.projectType || r.desc || r.recDesc || '', units: num(r.units)
+      number: r.number, url: link(r), issued: r.issuedOn, type: r.typeName, address: r.addr || [r.streetNo, r.streetName].filter(Boolean).join(' '), parcel: r.parcel || '',
+      description: r.projectType || r.desc || r.recDesc || '', cost: num(r.valuation), area: num(r.area), units: num(r.units),
+      owner: r.owner || r.applicantCompany || r.applicant || '', contractor: r.contractor || '', category: categoryOf(r)
     }));
     const by = {}; CATS.forEach(c => by[c] = { category: c, area: 0, cost: 0, count: 0 });
     rows.forEach(r => { const b = by[r.category] || (by[r.category] = { category: r.category, area: 0, cost: 0, count: 0 }); b.area += r.area || 0; b.cost += r.cost || 0; b.count++; });
@@ -709,8 +709,9 @@ function sheetXml(blocks) {                                // blocks: [{title?, 
 function toXlsx(rep) {
   const enc = new TextEncoder();
   const sheets = [];
-  if (rep.summary) sheets.push({ name: 'Summary', blocks: [{ title: rep.title + ', ' + rep.from + ' to ' + rep.to, columns: rep.summary.columns, rows: rep.summary.rows }] });
+  // The record-by-record list comes first; the category summary (Dodge/Census use) follows.
   sheets.push({ name: 'Report', blocks: [{ title: rep.title + ', ' + rep.from + ' to ' + rep.to + ' (source: ' + rep.source + ')', columns: rep.columns, rows: rep.rows }] });
+  if (rep.summary) sheets.push({ name: 'Summary by category', blocks: [{ title: rep.title + ' by category, ' + rep.from + ' to ' + rep.to, columns: rep.summary.columns, rows: rep.summary.rows }] });
   if (rep.notes && rep.notes.length) sheets.push({ name: 'Notes', blocks: [{ columns: [{ key: 'n', label: 'Notes' }], rows: rep.notes.map(n => ({ n })).concat([{ n: 'Data as of ' + (rep.asOf || '') }]) }] });
   const files = [
     { name: '[Content_Types].xml', s: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' + sheets.map((s, i) => '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join('') + '</Types>' },
