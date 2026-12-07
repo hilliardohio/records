@@ -24,7 +24,7 @@ get them by email once, weekly or monthly. No staff time per request.
 - Read-only: nothing writes to OpenGov.
 - Every email address confirms by link before it receives anything. Every scheduled email has an unsubscribe link.
 - Public traffic reads a KV snapshot; only the scheduled refresh calls OpenGov.
-- Built for the Cloudflare Workers **Free** plan: each run makes at most 45 outbound requests (`SUBREQ_BUDGET`), and the schedules run from GitHub Actions (`.github/workflows/schedule.yml`), because Ask Clark uses the account's 5 Cloudflare cron triggers.
+- Built for the Cloudflare Workers **Free** plan: each run makes at most 45 outbound requests (`SUBREQ_BUDGET`), KV is written only when data changes, and the Worker uses 2 of the account's 5 cron triggers (Ask Clark uses 2): every 15 minutes to refresh, and every 10 minutes from 12:00 to 13:50 UTC to send due subscriptions.
 
 ## Setup (one time)
 
@@ -35,7 +35,7 @@ get them by email once, weekly or monthly. No staff time per request.
    - `OPENGOV_API_KEY`: the same key Ask Clark uses.
    - `ADMIN_PASSWORD`: any strong password.
    - `BREVO_API_KEY`: see email below.
-   - `CRON_TOKEN`: a long random string you make up (for example from a password generator). Add the **same value** in GitHub: this repo, Settings, Secrets and variables, Actions, New repository secret, name `CRON_TOKEN`. GitHub Actions uses it to run the schedules.
+   - Optional `CRON_TOKEN`: a long random string. Lets you (or an outside scheduler) run a job with `POST /cron?job=refresh` or `job=send` and the header `Authorization: Bearer <token>`.
    - Optional `TURNSTILE_SECRET` plus var `TURNSTILE_SITE_KEY` to add a "verify you are human" check to the email form.
 5. **Email (free, for testing):**
    1. Create a free mailbox for the sender, for example a new Gmail address used only for this.

@@ -19,9 +19,11 @@
        it receives anything, and every email carries an unsubscribe link.
 
    Runs on the Workers Free plan: every invocation stays under 50 outbound requests
-   (SUBREQ_BUDGET), and the schedules run from GitHub Actions (.github/workflows/schedule.yml),
-   which POSTs /cron?job=refresh|send with CRON_TOKEN, because the account's 5 Cloudflare
-   cron triggers are used by Ask Clark.
+   (SUBREQ_BUDGET). Two of the account's 5 Cloudflare cron triggers belong to this Worker
+   (Ask Clark uses two): every 15 minutes it refreshes the OpenGov snapshot, and every
+   10 minutes from 12:00 to 13:50 UTC it sends due subscriptions a couple at a time
+   (see wrangler.jsonc). POST /cron?job=refresh|send with CRON_TOKEN
+   is a manual/backup way to run the same jobs.
 
    Secrets:  OPENGOV_API_KEY, ADMIN_PASSWORD, BREVO_API_KEY, CRON_TOKEN, TURNSTILE_SECRET (optional)
    Vars:     ALLOWED_ORIGIN, PUBLIC_URL, WORKER_URL, MAIL_FROM, MAIL_FROM_NAME,
@@ -343,11 +345,14 @@ async function refreshOpenGov(env, opts) {
     await Promise.all(Array.from({ length: 3 }, async () => { while (work.length) await one(work.shift()); }));
     const enrichedNow = todo.filter(r => snap.records[r.id].enrichedAt === snap.records[r.id].updated).length;
     const remaining = Object.values(snap.records).filter(r => r.enrichedAt !== r.updated).length;
-    snap.generated = new Date().toISOString();
+    const relisted = snap.listedAt >= t0;
+    const changed = relisted || enrichedNow > 0;
     snap.pending = remaining; snap.notes = notes.length ? notes : (snap.notes || []);
-    await env.KV.put('snap:opengov', JSON.stringify(snap));
-    const result = { ok: true, ms: Date.now() - t0, subrequests: counter.n, records: Object.keys(snap.records).length, enriched_now: enrichedNow, still_to_read: remaining, forms_api: !!snap.formsApi, workflow_path: snap.wfPath || null, notes };
-    await env.KV.put('snap:last', JSON.stringify(Object.assign({ at: snap.generated }, result)));
+    // KV writes are limited (1,000 a day on the Free plan, shared with Ask Clark): only write
+    // when something changed.
+    if (changed) { snap.generated = new Date().toISOString(); await env.KV.put('snap:opengov', JSON.stringify(snap)); }
+    const result = { ok: true, ms: Date.now() - t0, subrequests: counter.n, records: Object.keys(snap.records).length, relisted, enriched_now: enrichedNow, still_to_read: remaining, forms_api: !!snap.formsApi, workflow_path: snap.wfPath || null, notes };
+    if (changed) await env.KV.put('snap:last', JSON.stringify(Object.assign({ at: snap.generated }, result)));
     return result;
   } catch (e) {
     const result = { ok: false, ms: Date.now() - t0, subrequests: counter.n, error: e.message || String(e), note: 'The previous snapshot stays in use.' };
@@ -896,10 +901,8 @@ export default {
       return withCors(json({ error: (e && e.message) || 'Something went wrong', unavailable: true }, 502), ch);
     }
   },
-  // Not used on the Free plan (no Cloudflare crons configured); kept so adding crons in
-  // wrangler.jsonc on a paid plan works without code changes.
   async scheduled(event, env, ctx) {
-    if (event.cron === '0 12 * * *') { ctx.waitUntil(sendDue(env, false).then(r => console.log('send', JSON.stringify(r)))); return; }
+    if (String(event.cron || '').includes(' 12-13 ')) { ctx.waitUntil(sendDue(env, false).then(r => console.log('send', JSON.stringify(r)))); return; }
     ctx.waitUntil(refreshOpenGov(env, {}).then(r => console.log('refresh', JSON.stringify(r))));
   }
 };
@@ -913,7 +916,7 @@ const ADMIN_HTML = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><
 <h2>OpenGov snapshot</h2><div class="card">
 <button onclick="run('refresh',{relist:true})">Refresh now (re-list records)</button>
 <button class="secondary" onclick="run('refresh',{})">Read next records</button>
-<p style="font-size:13px">GitHub Actions refreshes the snapshot every 30 minutes. On the Free plan each run reads about 10 records in detail, so the first full read takes several hours. Clicking "Read next records" speeds it up.</p>
+<p style="font-size:13px">The snapshot refreshes every 15 minutes. On the Free plan each run reads about 10 records in detail, so the first full read takes several hours. Clicking "Read next records" speeds it up.</p>
 <label>Record id <input id="rid" size="10" placeholder="e.g. 114789"></label><button class="secondary" onclick="run('probe',{recordId:g('rid')})">Probe API for one record</button>
 <label>Find record types <input id="tq" size="18" placeholder="zoning"></label><button class="secondary" onclick="run('record_types',{q:g('tq')})">List types</button>
 <p><label>Type groups (JSON) <textarea id="types" rows="2" cols="70" placeholder='{"building":[6395,6468],"planning":[6481],"zoning_cert":[],"bza":[6469]}'></textarea></label><button class="secondary" onclick="run('set_types',{types:g('types')||null})">Save type groups</button></p>

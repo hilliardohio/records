@@ -17,8 +17,11 @@
     { "binding": "KV", "id": "ad3c36a68b54431e98fb3a4d5396a2c3" }
   ],
 
-  // No Cloudflare cron triggers: the Free plan allows 5 per account and Ask Clark uses
-  // them all. GitHub Actions (.github/workflows/schedule.yml) calls POST /cron instead.
+  // Two cron triggers (the Free plan allows 5 per account; Ask Clark uses two). UTC.
+  //   "*/15 * * * *"      refresh the OpenGov snapshot (about 10 records read per run)
+  //   "*/10 12-13 * * *"  send due subscriptions, two per run: weekly on Mondays, monthly on
+  //                       the 1st, starting 7 a.m. Eastern in winter / 8 a.m. in summer
+  "triggers": { "crons": ["*/15 * * * *", "*/10 12-13 * * *"] },
 
   "vars": {
     "ALLOWED_ORIGIN": "https://hilliardohio.github.io",
