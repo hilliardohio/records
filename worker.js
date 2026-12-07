@@ -166,12 +166,24 @@ function ogGetter(env, counter) {
   const H = ogHeaders(env);
   return async (p) => {
     if (counter.max && counter.n >= counter.max) { counter.exhausted = true; const e = new Error('request budget used'); e.budget = true; throw e; }
-    counter.n++;
-    const r = await fetch(PLCE_BASE + '/' + p, { headers: H });
+    // OpenGov answers 429 when calls come too fast: space them out and, on a 429, wait
+    // (Retry-After when given, up to 8 s) and try again up to twice. Waiting costs no CPU time.
+    const gap = Date.now() - (counter.lastAt || 0);
+    if (gap < 400) await sleep(400 - gap);
+    let r;
+    for (let attempt = 0; ; attempt++) {
+      counter.n++; counter.lastAt = Date.now();
+      r = await fetch(PLCE_BASE + '/' + p, { headers: H });
+      if (r.status !== 429 || attempt >= 2 || counter.n >= counter.max) break;
+      counter.throttled = (counter.throttled || 0) + 1;
+      const ra = parseInt(r.headers.get('Retry-After') || '', 10);
+      await sleep(Math.min(8000, ra > 0 ? ra * 1000 : 2000 * (attempt + 1)));
+    }
     let body = null; try { body = r.ok ? await r.json() : null; } catch (e) {}
     return { status: r.status, body };
   };
 }
+const sleep = ms => new Promise(res => setTimeout(res, ms));
 const attrsOf = d => ((Array.isArray(d) ? d[0] : d) || {}).attributes || {};
 
 // "Private" flags vary by OpenGov version; any of these marks a type or field as not public.
@@ -351,11 +363,11 @@ async function refreshOpenGov(env, opts) {
     // KV writes are limited (1,000 a day on the Free plan, shared with Ask Clark): only write
     // when something changed.
     if (changed) { snap.generated = new Date().toISOString(); await env.KV.put('snap:opengov', JSON.stringify(snap)); }
-    const result = { ok: true, ms: Date.now() - t0, subrequests: counter.n, records: Object.keys(snap.records).length, relisted, enriched_now: enrichedNow, still_to_read: remaining, forms_api: !!snap.formsApi, workflow_path: snap.wfPath || null, notes };
+    const result = { ok: true, ms: Date.now() - t0, subrequests: counter.n, throttled: counter.throttled || 0, records: Object.keys(snap.records).length, relisted, enriched_now: enrichedNow, still_to_read: remaining, forms_api: !!snap.formsApi, workflow_path: snap.wfPath || null, notes };
     if (changed) await env.KV.put('snap:last', JSON.stringify(Object.assign({ at: snap.generated }, result)));
     return result;
   } catch (e) {
-    const result = { ok: false, ms: Date.now() - t0, subrequests: counter.n, error: e.message || String(e), note: 'The previous snapshot stays in use.' };
+    const result = { ok: false, ms: Date.now() - t0, subrequests: counter.n, throttled: counter.throttled || 0, error: e.message || String(e), note: 'The previous snapshot stays in use.' };
     try { await env.KV.put('snap:last', JSON.stringify(Object.assign({ at: new Date().toISOString() }, result))); } catch (x) {}
     return result;
   }
