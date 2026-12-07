@@ -24,7 +24,7 @@ get them by email once, weekly or monthly. No staff time per request.
 - Read-only: nothing writes to OpenGov.
 - Every email address confirms by link before it receives anything. Every scheduled email has an unsubscribe link.
 - Public traffic reads a KV snapshot; only the scheduled refresh calls OpenGov.
-- Built for the Cloudflare Workers **Free** plan: each run makes at most 45 outbound requests (`SUBREQ_BUDGET`), KV is written only when data changes, and the Worker uses 2 of the account's 5 cron triggers (Ask Clark uses 2): every 15 minutes to refresh, and every 10 minutes from 12:00 to 13:50 UTC to send due subscriptions.
+- Built for the Cloudflare Workers **Free** plan: each run makes at most 45 outbound requests (`SUBREQ_BUDGET`), KV is written only when data changes, and the Worker uses 2 of the account's 5 cron triggers (Ask Clark uses 2): every 5 minutes to refresh (calls are spaced `OG_GAP_MS`, default 1500 ms, and a run stops at the first 429 and resumes next run), and every 10 minutes from 12:00 to 13:50 UTC to send due subscriptions.
 
 ## Setup (one time)
 

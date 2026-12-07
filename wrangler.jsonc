@@ -18,10 +18,10 @@
   ],
 
   // Two cron triggers (the Free plan allows 5 per account; Ask Clark uses two). UTC.
-  //   "*/15 * * * *"      refresh the OpenGov snapshot (about 10 records read per run)
+  //   "*/5 * * * *"      refresh the OpenGov snapshot (about 10 records read per run)
   //   "*/10 12-13 * * *"  send due subscriptions, two per run: weekly on Mondays, monthly on
   //                       the 1st, starting 7 a.m. Eastern in winter / 8 a.m. in summer
-  "triggers": { "crons": ["*/15 * * * *", "*/10 12-13 * * *"] },
+  "triggers": { "crons": ["*/5 * * * *", "*/10 12-13 * * *"] },
 
   "vars": {
     "ALLOWED_ORIGIN": "https://hilliardohio.github.io",

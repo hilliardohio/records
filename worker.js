@@ -20,7 +20,7 @@
 
    Runs on the Workers Free plan: every invocation stays under 50 outbound requests
    (SUBREQ_BUDGET). Two of the account's 5 Cloudflare cron triggers belong to this Worker
-   (Ask Clark uses two): every 15 minutes it refreshes the OpenGov snapshot, and every
+   (Ask Clark uses two): every 5 minutes it refreshes the OpenGov snapshot, and every
    10 minutes from 12:00 to 13:50 UTC it sends due subscriptions a couple at a time
    (see wrangler.jsonc). POST /cron?job=refresh|send with CRON_TOKEN
    is a manual/backup way to run the same jobs.
@@ -43,9 +43,16 @@ const UA = { 'User-Agent': 'HilliardPublicRecordsPortal/1.0 (+https://hilliardoh
 const DEFAULT_TYPES = {
   building: [6395, 6468],        // Residential building, Commercial building
   planning: [6481],              // Planning & Zoning Commission
-  zoning_cert: [],               // Zoning Certificate: matched by ZONING_CERT_RE
+  zoning_cert: [6383],           // Zoning Certificate (ZONING_CERT_RE finds it if this is emptied)
   bza: [6469]                    // Board of Zoning Appeals
 };
+// Names shown before the first OpenGov listing has finished (record type IDs from Ask Clark).
+const TYPE_NAMES = {
+  6395: 'Building Permit - Residential', 6468: 'Building Permit - Commercial',
+  6481: 'Planning & Zoning Commission Application', 6469: 'Board of Zoning Appeals Application',
+  6383: 'Zoning Certificate'
+};
+const typeName = (snap, id) => (snap.types[id] || {}).name || TYPE_NAMES[id] || ('Record type ' + id);
 const ZONING_CERT_RE = /zoning\s*certificate/i;
 const ISSUE_STEP_RE = /issu/i;   // workflow step that means "permit issued" [assumption]
 
@@ -164,20 +171,22 @@ async function turnstileOk(env, request, tokenValue) {
 function ogHeaders(env) { return { Authorization: 'Token ' + env.OPENGOV_API_KEY, Accept: 'application/vnd.api+json' }; }
 function ogGetter(env, counter) {
   const H = ogHeaders(env);
+  // OpenGov limits how fast one API key may call it (Ask Clark uses the same key). Calls are
+  // spaced OG_GAP_MS apart (slots are reserved up front, so parallel callers queue too). The
+  // first 429 stops this run: what was read so far is kept and the next run carries on.
+  const gap = Math.max(0, parseInt(env.OG_GAP_MS || '1500', 10));
   return async (p) => {
+    if (counter.stopped) { const e = new Error('OpenGov asked to slow down'); e.throttled = true; throw e; }
     if (counter.max && counter.n >= counter.max) { counter.exhausted = true; const e = new Error('request budget used'); e.budget = true; throw e; }
-    // OpenGov answers 429 when calls come too fast: space them out and, on a 429, wait
-    // (Retry-After when given, up to 8 s) and try again up to twice. Waiting costs no CPU time.
-    const gap = Date.now() - (counter.lastAt || 0);
-    if (gap < 400) await sleep(400 - gap);
-    let r;
-    for (let attempt = 0; ; attempt++) {
-      counter.n++; counter.lastAt = Date.now();
-      r = await fetch(PLCE_BASE + '/' + p, { headers: H });
-      if (r.status !== 429 || attempt >= 2 || counter.n >= counter.max) break;
-      counter.throttled = (counter.throttled || 0) + 1;
-      const ra = parseInt(r.headers.get('Retry-After') || '', 10);
-      await sleep(Math.min(8000, ra > 0 ? ra * 1000 : 2000 * (attempt + 1)));
+    counter.n++;
+    const slot = Math.max(Date.now(), counter.nextAt || 0); counter.nextAt = slot + gap;
+    if (slot > Date.now()) await sleep(slot - Date.now());
+    const r = await fetch(PLCE_BASE + '/' + p, { headers: H });
+    if (r.status === 429) {
+      counter.stopped = true; counter.exhausted = true;
+      const h = n => r.headers.get(n) || undefined;
+      counter.limitInfo = { retryAfter: h('Retry-After'), limit: h('X-RateLimit-Limit') || h('RateLimit-Limit'), remaining: h('X-RateLimit-Remaining') || h('RateLimit-Remaining'), reset: h('X-RateLimit-Reset') || h('RateLimit-Reset'), after: counter.n };
+      const e = new Error('OpenGov HTTP 429'); e.throttled = true; throw e;
     }
     let body = null; try { body = r.ok ? await r.json() : null; } catch (e) {}
     return { status: r.status, body };
@@ -259,6 +268,85 @@ async function getSnapshot(env) {
   return { records: {}, types: {}, listedAt: 0, generated: null };
 }
 
+/* The last refresh result, for /admin. Written only when its outcome changes or once an hour,
+   to save KV writes. */
+async function saveLast(env, result) {
+  const at = new Date().toISOString();
+  let prev = null; try { prev = JSON.parse((await env.KV.get('snap:last')) || 'null'); } catch (e) {}
+  const state = r => r ? [r.ok, r.error || '', r.slowed_down ? 1 : 0, r.listing || ''].join('|') : '';
+  const stale = !prev || Date.now() - Date.parse(prev.at || 0) > 3600e3;
+  if (stale || state(prev) !== state(result) || result.relisted) await env.KV.put('snap:last', JSON.stringify(Object.assign({ at }, result)));
+}
+
+/* One stretch of the listing: record types, then each (type, status) list page by page, then
+   the Forms/workflow probes. Throws on a 429 or when the budget is used; L keeps its place. */
+async function advanceListing(env, get, L, cfg, counter) {
+  const ok = () => { L.moved = true; };
+  if (L.step === 'types') {
+    for (;;) {
+      const r = await get('record-types?page[size]=100&page[number]=' + L.page);
+      if (r.status !== 200) throw new Error('record-types HTTP ' + r.status);
+      ok();
+      const rows = (r.body && r.body.data) || [];
+      rows.forEach(t => { const a = t.attributes || {}; L.types[t.id] = { id: Number(t.id), name: tidy(a.name || a.description || a.title || ('Type ' + t.id)), enabled: a.isEnabled !== false, private: markedPrivate(a), attrKeys: Object.keys(a).slice(0, 40) }; });
+      const meta = (r.body && r.body.meta) || {};
+      if (!rows.length || rows.length < 100 || (meta.totalPages && L.page >= meta.totalPages) || L.page >= 10) break;
+      L.page++;
+    }
+    const types = L.types;
+    const zc = cfg.zoning_cert && cfg.zoning_cert.length ? cfg.zoning_cert : Object.values(types).filter(t => ZONING_CERT_RE.test(t.name) && t.enabled).map(t => t.id);
+    const groups = { building: cfg.building, planning: cfg.planning, zoning_cert: zc, bza: cfg.bza };
+    const wanted = [...new Set([].concat(...Object.values(groups)))].filter(id => types[id] && !types[id].private);
+    Object.values(groups).forEach(g => g.forEach(id => { if (types[id] && types[id].private) L.notes.push('Type ' + id + ' (' + types[id].name + ') is marked private in OpenGov and is left out.'); }));
+    // ACTIVE for every wanted type; for building/zoning-cert also COMPLETE updated in the
+    // last ~13 months (for the issued-permits report), at most 4 pages each
+    L.since = addDays(todayET(), -400);
+    L.queue = [];
+    for (const id of wanted) {
+      L.queue.push({ tid: id, status: 'ACTIVE', page: 1, max: 30 });
+      if (groups.building.includes(id) || groups.zoning_cert.includes(id)) L.queue.push({ tid: id, status: 'COMPLETE', page: 1, max: 4 });
+    }
+    L.groups = groups; L.step = 'records';
+  }
+  if (L.step === 'records') {
+    while (L.queue.length) {
+      const it = L.queue[0];
+      const params = { 'filter[recordTypeID]': String(it.tid), 'filter[status]': it.status, 'page[size]': '100', 'page[number]': String(it.page) };
+      if (it.status === 'COMPLETE') params['filter[updatedAt][gte]'] = L.since + 'T00:00:00Z';
+      const r = await get('records?' + new URLSearchParams(params));
+      if (r.status !== 200) {
+        if (it.status === 'ACTIVE') throw new Error('records HTTP ' + r.status);
+        L.notes.push('Completed records could not be filtered by date (records HTTP ' + r.status + '); the issued-permits report covers permits that are still active.');
+        L.queue.shift(); ok(); continue;
+      }
+      ok();
+      const rows = (r.body && r.body.data) || [];
+      rows.forEach(x => {
+        const a = x.attributes || {};
+        if (a.isEnabled === false) return;
+        if (it.status === 'COMPLETE' && String(a.updatedAt || '') < L.since) return;
+        L.listed[x.id] = { tid: it.tid, number: a.number || '', typeName: a.typeDescription || '', status: a.status || '', submitted: a.submittedAt || a.createdAt || '', updated: String(a.updatedAt || ''), desc: a.description || '' };
+      });
+      const meta = (r.body && r.body.meta) || {};
+      if (!rows.length || rows.length < 100 || (meta.totalPages && it.page >= meta.totalPages) || it.page >= it.max) L.queue.shift();
+      else it.page++;
+    }
+    L.step = 'probe';
+  }
+  if (L.step === 'probe') {
+    // Probe the Forms API and the workflow-steps path once per listing (snap fields are set by the caller's snapshot)
+    const any = Object.keys(L.listed)[0];
+    if (any) {
+      if (L.formsApi === undefined) { const f = await get('records/' + any + '/form'); L.formsApi = f.status === 200; ok(); }
+      for (const p of (L.wfTried === undefined ? ['workflow-steps', 'workflowSteps', 'steps'] : ['workflow-steps', 'workflowSteps', 'steps'].slice(L.wfTried))) {
+        const w = await get('records/' + any + '/' + p); L.wfTried = (L.wfTried || 0) + 1; ok();
+        if (w.status === 200) { L.wfPath = p; break; }
+      }
+    }
+    L.step = 'done';
+  }
+}
+
 /* One refresh step: re-list (every 6 h or when forced), then enrich a batch of records
    whose updatedAt changed since they were last read. Runs from cron and /admin. */
 async function refreshOpenGov(env, opts) {
@@ -270,70 +358,40 @@ async function refreshOpenGov(env, opts) {
   if (!env.OPENGOV_API_KEY) return { ok: false, error: 'OPENGOV_API_KEY is not set' };
   try {
     const cfg = await loadTypeConfig(env);
-    if (opts.relist || !snap.listedAt || Date.now() - snap.listedAt > 6 * 3600e3) {
-      // 1) record types: names, private flags, zoning certificate id
-      const types = {};
-      for (let page = 1; page <= 10; page++) {
-        const r = await get('record-types?page[size]=100&page[number]=' + page);
-        if (r.status !== 200) throw new Error('record-types HTTP ' + r.status);
-        const rows = (r.body && r.body.data) || [];
-        rows.forEach(t => { const a = t.attributes || {}; types[t.id] = { id: Number(t.id), name: tidy(a.name || a.description || a.title || ('Type ' + t.id)), enabled: a.isEnabled !== false, private: markedPrivate(a), attrKeys: Object.keys(a).slice(0, 40) }; });
-        const meta = (r.body && r.body.meta) || {};
-        if (!rows.length || rows.length < 100 || (meta.totalPages && page >= meta.totalPages)) break;
-      }
-      const zc = cfg.zoning_cert && cfg.zoning_cert.length ? cfg.zoning_cert : Object.values(types).filter(t => ZONING_CERT_RE.test(t.name) && t.enabled).map(t => t.id);
-      const groups = { building: cfg.building, planning: cfg.planning, zoning_cert: zc, bza: cfg.bza };
-      const wanted = [...new Set([].concat(...Object.values(groups)))].filter(id => types[id] && !types[id].private);
-      Object.values(groups).forEach(g => g.forEach(id => { if (types[id] && types[id].private) notes.push('Type ' + id + ' (' + types[id].name + ') is marked private in OpenGov and is left out.'); }));
-      // 2) records: ACTIVE for every wanted type; for building/zoning-cert also COMPLETE
-      //    updated in the last ~13 months (for the issued-permits report)
-      const since = addDays(todayET(), -400);
-      const listed = {};
-      for (const id of wanted) {
-        const act = await listRecords(get, { 'filter[recordTypeID]': String(id), 'filter[status]': 'ACTIVE' });
-        act.forEach(r => listed[r.id] = { r, tid: id });
-        if (groups.building.includes(id) || groups.zoning_cert.includes(id)) {
-          try {
-            const comp = await listRecords(get, { 'filter[recordTypeID]': String(id), 'filter[status]': 'COMPLETE', 'filter[updatedAt][gte]': since + 'T00:00:00Z' }, 4);
-            comp.forEach(r => { const a = r.attributes || {}; if (String(a.updatedAt || '') >= since) listed[r.id] = { r, tid: id }; });
-          } catch (e) { notes.push('Completed records could not be filtered by date (' + e.message + '); the issued-permits report covers permits that are still active.'); }
-        }
-      }
-      const next = {};
-      for (const id in listed) {
-        const r = listed[id].r; const a = r.attributes || {};
-        if (a.isEnabled === false) continue;
-        const prev = snap.records[id] || {};
-        const t = types[a.typeID] || types[a.recordTypeID] || {};
-        next[id] = Object.assign({}, prev, {
-          id: Number(id), number: a.number || prev.number || '', typeId: listed[id].tid,
-          typeName: a.typeDescription || t.name || prev.typeName || '', status: a.status || '',
-          submitted: etDate(a.submittedAt || a.createdAt), updated: String(a.updatedAt || ''),
-          recDesc: tidy(a.description || prev.recDesc || '')
-        });
-      }
-      // 3) probe the Forms API and the workflow-steps path once per listing
-      const any = Object.keys(next)[0];
-      if (any) {
-        const f = await get('records/' + any + '/form');
-        snap.formsApi = f.status === 200;
-        snap.wfPath = null;
-        for (const p of ['workflow-steps', 'workflowSteps', 'steps']) {
-          const w = await get('records/' + any + '/' + p);
-          if (w.status === 200) { snap.wfPath = p; break; }
+    let listingDone = false; const n0 = counter.n;
+    // Listing runs in small steps that survive a 429 or the call budget: progress is kept in
+    // snap.listing and the next run picks it up. Started every 6 h (or when forced).
+    if (!snap.listing && (opts.relist || !snap.listedAt || Date.now() - snap.listedAt > 6 * 3600e3)) {
+      snap.listing = { startedAt: Date.now(), step: 'types', page: 1, types: {}, queue: [], listed: {}, notes: [] };
+    }
+    const L = snap.listing;
+    if (L) {
+      try { await advanceListing(env, get, L, cfg, counter); }
+      catch (e) { if (!e.throttled && !e.budget) throw e; }
+      if (L.step === 'done') {
+        snap.formsApi = !!L.formsApi; snap.wfPath = L.wfPath || null;
+        const next = {};
+        for (const id in L.listed) {
+          const a = L.listed[id]; const prev = snap.records[id] || {};
+          next[id] = Object.assign({}, prev, {
+            id: Number(id), number: a.number || prev.number || '', typeId: a.tid,
+            typeName: a.typeName || (L.types[a.tid] || {}).name || prev.typeName || '', status: a.status || '',
+            submitted: etDate(a.submitted), updated: a.updated, recDesc: tidy(a.desc || prev.recDesc || '')
+          });
         }
         if (snap.formsApi !== true && snap.formsApiWas === true) Object.values(next).forEach(r => r.enrichedAt = null);
         if (snap.formsApi && !snap.formsApiWas) Object.values(next).forEach(r => r.enrichedAt = null);  // pick up form fields
         snap.formsApiWas = snap.formsApi;
+        snap.records = next; snap.types = L.types; snap.groups = L.groups; snap.listedAt = Date.now();
+        notes.push(...L.notes); delete snap.listing; listingDone = true;
       }
-      snap.records = next; snap.types = types; snap.groups = groups; snap.listedAt = Date.now();
     }
     // 4) enrich a batch
     const batch = Math.max(1, Math.min(200, parseInt(opts.batch || env.ENRICH_BATCH || '40', 10)));
     const perRecord = 2 + (snap.wfPath ? 1 : 0) + (snap.formsApi ? 1 : 0);
     const todo = Object.values(snap.records).filter(r => r.enrichedAt !== r.updated).sort((x, y) => (y.submitted || '').localeCompare(x.submitted || '')).slice(0, batch);
     async function one(rec) {
-      if (counter.n + perRecord > counter.max) return;      // leave it for the next run
+      if (counter.stopped || counter.n + perRecord > counter.max) return;      // leave it for the next run
       const row = snap.records[rec.id];
       try {
         const l = await get('records/' + rec.id + '/primary-location');
@@ -357,18 +415,24 @@ async function refreshOpenGov(env, opts) {
     await Promise.all(Array.from({ length: 3 }, async () => { while (work.length) await one(work.shift()); }));
     const enrichedNow = todo.filter(r => snap.records[r.id].enrichedAt === snap.records[r.id].updated).length;
     const remaining = Object.values(snap.records).filter(r => r.enrichedAt !== r.updated).length;
-    const relisted = snap.listedAt >= t0;
-    const changed = relisted || enrichedNow > 0;
-    snap.pending = remaining; snap.notes = notes.length ? notes : (snap.notes || []);
-    // KV writes are limited (1,000 a day on the Free plan, shared with Ask Clark): only write
-    // when something changed.
-    if (changed) { snap.generated = new Date().toISOString(); await env.KV.put('snap:opengov', JSON.stringify(snap)); }
-    const result = { ok: true, ms: Date.now() - t0, subrequests: counter.n, throttled: counter.throttled || 0, records: Object.keys(snap.records).length, relisted, enriched_now: enrichedNow, still_to_read: remaining, forms_api: !!snap.formsApi, workflow_path: snap.wfPath || null, notes };
-    if (changed) await env.KV.put('snap:last', JSON.stringify(Object.assign({ at: snap.generated }, result)));
+    const listingMoved = !!(snap.listing && snap.listing.moved);
+    if (snap.listing) delete snap.listing.moved;
+    const changed = listingDone || listingMoved || enrichedNow > 0;
+    snap.pending = remaining; if (listingDone) snap.notes = notes;
+    // KV writes are limited (1,000 a day on the Free plan, shared with Ask Clark): one write
+    // a run at most, and only when something changed.
+    if (listingDone || enrichedNow > 0) snap.generated = new Date().toISOString();
+    if (changed) await env.KV.put('snap:opengov', JSON.stringify(snap));
+    const result = {
+      ok: true, ms: Date.now() - t0, subrequests: counter.n, slowed_down: !!counter.stopped, limit_info: counter.limitInfo,
+      records: Object.keys(snap.records).length, listing: snap.listing ? (snap.listing.step + ' (' + Object.keys(snap.listing.listed).length + ' listed, ' + snap.listing.queue.length + ' lists to go)') : 'done',
+      relisted: listingDone, enriched_now: enrichedNow, still_to_read: remaining, forms_api: !!snap.formsApi, workflow_path: snap.wfPath || null, notes
+    };
+    await saveLast(env, result);
     return result;
   } catch (e) {
-    const result = { ok: false, ms: Date.now() - t0, subrequests: counter.n, throttled: counter.throttled || 0, error: e.message || String(e), note: 'The previous snapshot stays in use.' };
-    try { await env.KV.put('snap:last', JSON.stringify(Object.assign({ at: new Date().toISOString() }, result))); } catch (x) {}
+    const result = { ok: false, ms: Date.now() - t0, subrequests: counter.n, error: e.message || String(e), note: 'The previous snapshot stays in use.' };
+    try { await saveLast(env, result); } catch (x) {}
     return result;
   }
 }
@@ -445,7 +509,7 @@ async function reportOpenGov(env, ds, p) {
     summary = { columns: [{ key: 'category', label: 'Permit type' }, { key: 'area', label: 'Area', type: 'number' }, { key: 'cost', label: 'Construction cost', type: 'money' }, { key: 'count', label: 'Count', type: 'number' }], rows: sumRows };
     if (rows.some(r => r.category === 'Not categorized')) notes.push('Some permits could not be put in a Dodge/Census category from their form answers. They are listed as "Not categorized" for staff to review.');
   }
-  return { columns, rows, summary, notes, asOf: snap.generated, typeOptions: [...allowedTypes].map(id => ({ id, name: (snap.types[id] || {}).name || ('Type ' + id) })) };
+  return { columns, rows, summary, notes, asOf: snap.generated, typeOptions: [...allowedTypes].map(id => ({ id, name: typeName(snap, id) })) };
 }
 
 /* ------------------------------------------------------------------ CivicWeb */
@@ -823,7 +887,7 @@ async function adminApi(env, b) {
   if (a === 'set_types') {
     if (!b.types) { await env.KV.delete('config:types'); return { ok: true, cleared: true }; }
     const o = typeof b.types === 'string' ? JSON.parse(b.types) : b.types;
-    for (const k in o) if (!DEFAULT_TYPES[k] || !Array.isArray(o[k]) || o[k].some(x => !Number.isInteger(x))) return { error: 'Use {"building":[6395,6468],"planning":[6481],"zoning_cert":[],"bza":[6469]}' };
+    for (const k in o) if (!DEFAULT_TYPES[k] || !Array.isArray(o[k]) || o[k].some(x => !Number.isInteger(x))) return { error: 'Use {"building":[6395,6468],"planning":[6481],"zoning_cert":[6383],"bza":[6469]}' };
     await env.KV.put('config:types', JSON.stringify(o)); return { ok: true, note: 'Takes effect on the next re-list (use Refresh with re-list).' };
   }
   if (a === 'send_due') return await sendDue(env, !!b.force);
@@ -928,10 +992,10 @@ const ADMIN_HTML = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><
 <h2>OpenGov snapshot</h2><div class="card">
 <button onclick="run('refresh',{relist:true})">Refresh now (re-list records)</button>
 <button class="secondary" onclick="run('refresh',{})">Read next records</button>
-<p style="font-size:13px">The snapshot refreshes every 15 minutes. On the Free plan each run reads about 10 records in detail, so the first full read takes several hours. Clicking "Read next records" speeds it up.</p>
+<p style="font-size:13px">The snapshot refreshes every 5 minutes. OpenGov limits how fast one API key may call it, so each run reads what it can and stops when OpenGov asks it to slow down; the next run picks up where it left off. The first full read can take a few hours. "Read next records" runs one more step now.</p>
 <label>Record id <input id="rid" size="10" placeholder="e.g. 114789"></label><button class="secondary" onclick="run('probe',{recordId:g('rid')})">Probe API for one record</button>
 <label>Find record types <input id="tq" size="18" placeholder="zoning"></label><button class="secondary" onclick="run('record_types',{q:g('tq')})">List types</button>
-<p><label>Type groups (JSON) <textarea id="types" rows="2" cols="70" placeholder='{"building":[6395,6468],"planning":[6481],"zoning_cert":[],"bza":[6469]}'></textarea></label><button class="secondary" onclick="run('set_types',{types:g('types')||null})">Save type groups</button></p>
+<p><label>Type groups (JSON) <textarea id="types" rows="2" cols="70" placeholder='{"building":[6395,6468],"planning":[6481],"zoning_cert":[6383],"bza":[6469]}'></textarea></label><button class="secondary" onclick="run('set_types',{types:g('types')||null})">Save type groups</button></p>
 </div>
 <h2>Email</h2><div class="card">
 <label>Send a test to <input id="te" size="28" type="email"></label><button class="secondary" onclick="run('test_email',{email:g('te')})">Send test</button>
