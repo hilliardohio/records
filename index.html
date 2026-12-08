@@ -122,7 +122,7 @@
       <p class="meta" id="freqHint">You confirm your address once by clicking a link in an email. Every scheduled email has an unsubscribe link.</p>
       <div class="msg" id="mailMsg" role="status"></div>
     </div>
-    <p class="meta" id="selHint" hidden>Tick the bids you want, then download them together as one .zip file or email them to yourself. With nothing ticked, the downloads and email cover every bid in the list.</p>
+    <p class="meta" id="selHint" hidden>Tick the bids you want, then download them together (one PDF with every bid tab in full, or a .zip of the PDF and Excel files) or email them to yourself. With nothing ticked, the downloads and email cover every bid in the list.</p>
     <div class="notes" id="notes" hidden></div>
     <div class="tablewrap" id="tablewrap"></div>
     <div id="summary"></div>
@@ -239,6 +239,7 @@ function render(rep, q) {
   if (rep.notes && rep.notes.length) { $('notes').hidden = false; $('notes').innerHTML = rep.notes.map(n => '<p>' + linkify(esc(n)) + '</p>').join(''); }
   if (rep.summary) $('summary').innerHTML = '<details class="summary"><summary>Summary by category (as used for the Dodge, Census and Auditor reports)</summary><div class="tablewrap">' + table(rep.summary.columns, rep.summary.rows) + '</div></details>';
   const sel = rep.rows.some(r => r.docFiles && r.docFiles.length);
+  $('pdf').textContent = q.dataset === 'bids' ? 'PDF with full bid tabs' : 'Print or save as PDF';
   $('dlsel').hidden = !sel; $('selHint').hidden = !sel;
   $('tablewrap').innerHTML = rep.rows.length ? table(rep.columns, rep.rows, sel) : '<div class="empty">No records match these dates and filters.</div>';
   if (sel) {
@@ -313,7 +314,59 @@ function table(cols, rows, sel) {
 }
 
 $('run').addEventListener('click', () => run(false));
-$('pdf').addEventListener('click', () => window.print());
+$('pdf').addEventListener('click', () => (lastReport && lastReport.q.dataset === 'bids' && lastReport.rep.rows.length) ? bidsPdf() : window.print());
+
+/* Bids: one PDF with a summary of the listed (or ticked) bids followed by each bid's full tabulation */
+function loadPdfLib() {
+  if (window.PDFLib) return Promise.resolve(window.PDFLib);
+  return new Promise((ok, no) => { const s = document.createElement('script'); s.src = WORKER + '/lib/pdf-lib.min.js'; s.onload = () => ok(window.PDFLib); s.onerror = () => no(new Error('PDF tool did not load')); document.head.appendChild(s); });
+}
+const latin = s => String(s == null ? '' : s).replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, '-').replace(/[^\x20-\x7E\xA0-\xFF]/g, '');
+async function bidsPdf() {
+  const btn = $('pdf'), label = btn.textContent; btn.disabled = true; btn.textContent = 'Building PDF…';
+  try {
+    const { PDFDocument, StandardFonts, rgb } = await loadPdfLib();
+    const rows = picked().length ? picked() : lastReport.rep.rows, rep = lastReport.rep;
+    const out = await PDFDocument.create();
+    const font = await out.embedFont(StandardFonts.Helvetica), bold = await out.embedFont(StandardFonts.HelveticaBold);
+    // summary pages
+    let page, y; const W = 612, H = 792, M = 48;
+    const newPage = () => { page = out.addPage([W, H]); y = H - M; };
+    const wrap = (t, f, size, width) => { const words = latin(t).split(/\s+/); const lines = []; let cur = ''; for (const w of words) { const n = cur ? cur + ' ' + w : w; if (f.widthOfTextAtSize(n, size) > width && cur) { lines.push(cur); cur = w; } else cur = n; } if (cur) lines.push(cur); return lines; };
+    const line = (t, f, size, x, color) => { page.drawText(t, { x: x || M, y, size, font: f, color: color || rgb(0, 0, 0) }); };
+    newPage();
+    line('City of Hilliard - ' + latin(rep.title), bold, 14); y -= 18;
+    line(fmtDate(rep.from) + ' to ' + fmtDate(rep.to) + ' - ' + rows.length + ' item' + (rows.length === 1 ? '' : 's') + ' - full bid tabulations follow', font, 10, M, rgb(.35, .35, .35)); y -= 22;
+    const missing = [];
+    rows.forEach((r, i) => {
+      const head = wrap((i + 1) + '. ' + r.title, bold, 10, W - 2 * M);
+      const det = [fmtDate(r.posted) + ' - ' + (r.kind || '') + (r.bids != null ? ' - ' + r.bids + ' bid' + (r.bids === 1 ? '' : 's') : '') + (r.low ? ' - Low bidder: ' + r.low : '') + (r.lowBid != null ? ' (' + money(r.lowBid) + ')' : '')]
+        .concat(r.bidders ? wrap('Bidders: ' + r.bidders, font, 9, W - 2 * M - 12) : []);
+      if (y - (head.length * 13 + det.length * 12 + 8) < M) newPage();
+      head.forEach(t => { line(t, bold, 10); y -= 13; });
+      det.forEach(t => { wrap(t, font, 9, W - 2 * M - 12).forEach(u => { line(u, font, 9, M + 12, rgb(.25, .25, .25)); y -= 12; }); });
+      y -= 8;
+      if (!(r.docFiles || []).some(f => /\.pdf$/i.test(f.name))) missing.push(r.title);
+    });
+    if (missing.length) { if (y < M + 40) newPage(); y -= 6; wrap('No PDF was published for: ' + missing.join('; '), font, 9, W - 2 * M).forEach(u => { line(u, font, 9, M, rgb(.5, .2, .2)); y -= 12; }); }
+    // each bid's full PDF
+    let n = 0; const failed = [];
+    for (const r of rows) for (const f of (r.docFiles || []).filter(f => /\.pdf$/i.test(f.name))) {
+      btn.textContent = 'Adding ' + (++n) + '…';
+      try {
+        const res = await fetch(f.url); if (!res.ok) throw new Error(res.status);
+        const src = await PDFDocument.load(await res.arrayBuffer(), { ignoreEncryption: true });
+        (await out.copyPages(src, src.getPageIndices())).forEach(pg => out.addPage(pg));
+      } catch (e) { failed.push(r.title); }
+    }
+    const blob = new Blob([await out.save()], { type: 'application/pdf' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = 'Hilliard-bids-' + rep.from + '-to-' + rep.to + '.pdf'; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    if (failed.length) alert(failed.length + ' document(s) could not be added: ' + failed.join('; '));
+  } catch (e) { alert('The PDF could not be built (' + e.message + '). Try "Download selected (.zip)" instead.'); }
+  finally { btn.disabled = false; btn.textContent = label; }
+}
 $('mailBtn').addEventListener('click', () => {
   $('emailbox').classList.toggle('open');
   if (CONFIG.turnstileSiteKey && window.turnstile && tsWidget == null) tsWidget = window.turnstile.render('#ts', { sitekey: CONFIG.turnstileSiteKey });

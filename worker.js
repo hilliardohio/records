@@ -786,11 +786,14 @@ async function deliverReport(env, email, ds, p, unsubUrl, label) {
   const rep = await runReport(env, ds, p);
   const name = fileBase(rep);
   const atts = [{ name: name + '.xlsx', content: b64(toXlsx(rep)) }, { name: name + '.csv', content: b64(new TextEncoder().encode(toCsv(rep))) }];
-  const docLinks = (rep.attachUrls || []);
-  docLinks.slice(0, p.docs ? 20 : 10).forEach(d => atts.push({ url: d.url, name: d.name }));
+  // Bid reports carry every listed bid tab in full (PDFs first, then Excel), up to 40 files
+  let docLinks = (rep.attachUrls || []);
+  if (ds === 'bids') docLinks = docLinks.filter(d => /\.pdf$/i.test(d.name)).concat(docLinks.filter(d => !/\.pdf$/i.test(d.name)));
+  const cap = ds === 'bids' ? 40 : 10;
+  docLinks.slice(0, cap).forEach(d => atts.push({ url: d.url, name: d.name }));
   const inner = '<p><b>' + esc(rep.title) + '</b><br>' + esc(rep.from) + ' to ' + esc(rep.to) + (label ? ' (' + esc(label) + ')' : '') + '<br>' + rep.rows.length + ' rows. Source: ' + esc(rep.source) + '.</p>' +
-    '<p>The report is attached as Excel and CSV' + (docLinks.length ? (p.docs ? ', with the selected documents attached' + (docLinks.length > 20 ? ' (the first 20; the rest are linked below)' : '') : ', with up to 10 of the documents attached') : '') + '. <a href="' + esc(viewUrl(env, ds, p)) + '">View it online</a>.</p>' +
-    (docLinks.length > (p.docs ? 20 : 10) ? '<p>More documents in this report:</p><ul>' + docLinks.slice(p.docs ? 20 : 10, 60).map(d => '<li><a href="' + esc(d.url) + '">' + esc(d.name) + '</a></li>').join('') + '</ul>' : '') +
+    '<p>The report is attached as Excel and CSV' + (docLinks.length ? (ds === 'bids' ? ', with the full bid tabulation for each bid listed' + (docLinks.length > cap ? ' (the first ' + cap + ' files; the rest are linked below)' : '') : ', with up to 10 of the documents attached') : '') + '. <a href="' + esc(viewUrl(env, ds, p)) + '">View it online</a>.</p>' +
+    (docLinks.length > cap ? '<p>More documents in this report:</p><ul>' + docLinks.slice(cap, 120).map(d => '<li><a href="' + esc(d.url) + '">' + esc(d.name) + '</a></li>').join('') + '</ul>' : '') +
     (rep.notes && rep.notes.length ? '<p style="font-size:12px;color:#6b7280">' + rep.notes.map(esc).join('<br>') + '</p>' : '');
   try { await sendMail(env, email, rep.title + ': ' + rep.from + ' to ' + rep.to, mailShell(env, inner, unsubUrl), atts); }
   catch (e) {

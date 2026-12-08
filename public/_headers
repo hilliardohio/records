@@ -1,3 +1,6 @@
 /bidtabs/*
   Access-Control-Allow-Origin: *
   Cache-Control: public, max-age=86400
+/lib/*
+  Access-Control-Allow-Origin: *
+  Cache-Control: public, max-age=604800
