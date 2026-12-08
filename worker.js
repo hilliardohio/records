@@ -30,6 +30,7 @@
              TURNSTILE_SITE_KEY (optional), SUBREQ_BUDGET (optional, default 45)
    KV:       KV                                                                         */
 
+import BIDTABS from './bidtabs.json';   // Bid Express tabulations 2020-2026; files in public/bidtabs (served as static assets)
 const PLCE_BASE = 'https://api.plce.opengov.com/plce/v2/hilliardoh';
 const PORTAL_RECORD = 'https://hilliardoh.portal.opengov.com/records/';
 const CIVICWEB = 'https://hilliardohio.civicweb.net';
@@ -98,8 +99,8 @@ const DATASETS = {
   },
   bids: {
     title: 'Bid tabulations, summaries and notices',
-    blurb: 'Bid tabulations and summaries of bids posted by the City, plus Notices of Commencement for awarded projects.',
-    source: 'hilliardohio.gov and City staff uploads', kind: 'bids', defaultRange: '365d', filters: []
+    blurb: 'Bid tabulations from Bid Express (2020 on, with the bids received, low bidder and every bidder\'s total), summaries of bids posted by the City, and Notices of Commencement for awarded projects. Each tabulation downloads as PDF and Excel.',
+    source: 'Bid Express, hilliardohio.gov and City staff uploads', kind: 'bids', defaultRange: '365d', filters: []
   }
 };
 const RANGES = { '7d': 'Last 7 days', '30d': 'Last 30 days', '60d': 'Last 60 days', '90d': 'Last 90 days', '365d': 'Last 12 months', this_month: 'This month', last_month: 'Last month', next_30d: 'Next 30 days', custom: 'Custom dates' };
@@ -642,10 +643,26 @@ async function reportBids(env, p) {
   const base = (env.WORKER_URL || '').replace(/\/$/, '');
   const rows = Object.values(seen).map(d => ({ posted: d.posted, title: d.title, kind: bidKind(d.title), format: /sheet|excel/i.test(d.mime) ? 'Excel' : (/pdf/i.test(d.mime) ? 'PDF' : (d.mime.split('/')[1] || '')), source: 'hilliardohio.gov', url: d.url }))
     .concat(uploads.filter(u => (u.opened || u.uploaded) >= from && (u.opened || u.uploaded) <= to).map(u => ({ posted: u.opened || u.uploaded, title: u.title + (u.solicitation ? ' (' + u.solicitation + ')' : ''), kind: u.kind || 'Summary of bids', format: /sheet|excel|csv/i.test(u.mime) ? 'Excel/CSV' : 'PDF', source: 'City staff', url: base + '/files/' + u.id })))
+    .concat(BIDTABS.filter(t => t.opened && t.opened >= from && t.opened <= to).map(t => ({
+      posted: t.opened, title: t.title, url: t.pdf ? base + '/bidtabs/' + t.id + '.pdf' : 'https://www.bidexpress.com/solicitations/' + t.id,
+      kind: t.pdf ? (t.tab === 'yes' ? 'Bid tabulation' : 'Bid tabulation (responders only)') : 'Solicitation (no bid tab published)',
+      format: t.pdf ? (t.xlsx ? 'PDF and Excel' : 'PDF') : 'Bid Express page', source: 'Bid Express',
+      bids: t.bids == null ? null : t.bids, low: t.low || '', lowBid: t.lowBid == null ? null : t.lowBid, bidders: t.all || '',
+      excel: t.xlsx ? 'Excel' : '', excelUrl: t.xlsx ? base + '/bidtabs/' + t.id + '.xlsx' : '', pdf: !!t.pdf
+    })))
     .sort((a, b) => b.posted.localeCompare(a.posted));
   notes.push('Current solicitations and full bid documents are on Bid Express (free account required): https://www.bidexpress.com/businesses/41276/home');
-  const columns = [{ key: 'posted', label: 'Posted or opened', type: 'date' }, { key: 'title', label: 'Document', link: 'url' }, { key: 'kind', label: 'Kind' }, { key: 'format', label: 'Format' }, { key: 'source', label: 'Source' }];
-  return { columns, rows, notes, asOf: new Date().toISOString(), attachUrls: rows.map(r => ({ url: r.url, name: r.title.replace(/[^\w .()-]+/g, '').slice(0, 90) + (r.format === 'PDF' ? '.pdf' : (/excel/i.test(r.format) ? '.xlsx' : '')) })) };
+  const columns = [{ key: 'posted', label: 'Posted or bids opened', type: 'date' }, { key: 'title', label: 'Document', link: 'url' }, { key: 'kind', label: 'Kind' },
+    { key: 'bids', label: 'Bids received', type: 'number' }, { key: 'low', label: 'Low bidder' }, { key: 'lowBid', label: 'Low bid (base)', type: 'money' },
+    { key: 'bidders', label: 'All bidders (base total)' }, { key: 'excel', label: 'Excel', link: 'excelUrl', text: 'Excel' }, { key: 'format', label: 'Format' }, { key: 'source', label: 'Source' }];
+  const fname = r => r.title.replace(/[^\w .()-]+/g, '').slice(0, 90);
+  const attachUrls = [];
+  rows.forEach(r => {
+    if (r.source === 'Bid Express') { if (r.pdf) attachUrls.push({ url: r.url, name: fname(r) + '.pdf' }); if (r.excelUrl) attachUrls.push({ url: r.excelUrl, name: fname(r) + '.xlsx' }); }
+    else attachUrls.push({ url: r.url, name: fname(r) + (r.format === 'PDF' ? '.pdf' : (/excel/i.test(r.format) ? '.xlsx' : '')) });
+  });
+  rows.forEach(r => { delete r.pdf; });
+  return { columns, rows, notes, asOf: new Date().toISOString(), attachUrls };
 }
 
 async function runReport(env, ds, p) {

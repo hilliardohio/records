@@ -53,3 +53,7 @@ get them by email once, weekly or monthly. No staff time per request.
 - `forms_api` in Status: if false, valuation, area, units and contractor are blank. That's OpenGov's Forms API, which has to be on for Hilliard.
 - `types` in Status: Zoning Certificate should be found by name. If not, use **List types**, then save the ids in **Type groups**.
 - Each type's `attrKeys`: if OpenGov uses a privacy attribute name not in `markedPrivate()` in `worker.js`, add it there.
+
+## Bid tabulations from Bid Express
+
+`public/bidtabs/` holds the published Bid Express bid tabulations (2020 on) as PDF and Excel, served by the Worker as static assets at `/bidtabs/<Bid Express ID>.pdf|.xlsx`. `bidtabs.json` is their index (bid opening date, bids received, low bidder, base totals); the Bids report includes every tab whose bid opening falls in the requested dates. To add new tabs, drop the files in `public/bidtabs/` and add a row to `bidtabs.json`; staff can also upload one-off files on `/admin`.
