@@ -634,7 +634,7 @@ async function reportBids(env, p) {
         const r = await fetch(CITY_SITE + '/wp-json/wp/v2/media?' + q, { headers: Object.assign({ Accept: 'application/json' }, UA), cf: { cacheTtlByStatus: { '200-299': 3600, '300-599': 0 } } });
         if (!r.ok) break;
         const arr = await r.json(); if (!Array.isArray(arr) || !arr.length) break;
-        arr.forEach(m => { seen[m.id] = { posted: String(m.date || '').slice(0, 10), title: stripTags(m.title && m.title.rendered), url: m.source_url, mime: m.mime_type || '' }; });
+        arr.forEach(m => { seen[m.id] = { id: m.id, posted: String(m.date || '').slice(0, 10), title: stripTags(m.title && m.title.rendered), url: m.source_url, mime: m.mime_type || '' }; });
         if (arr.length < 100) break;
       } catch (e) { notes.push('hilliardohio.gov could not be searched for "' + term + '".'); break; }
     }
@@ -642,16 +642,22 @@ async function reportBids(env, p) {
   let uploads = [];
   try { uploads = JSON.parse((await env.KV.get('bids:uploads')) || '[]'); } catch (e) {}
   const base = (env.WORKER_URL || '').replace(/\/$/, '');
-  const rows = Object.values(seen).map(d => ({ posted: d.posted, title: d.title, kind: bidKind(d.title), format: /sheet|excel/i.test(d.mime) ? 'Excel' : (/pdf/i.test(d.mime) ? 'PDF' : (d.mime.split('/')[1] || '')), source: 'hilliardohio.gov', url: d.url }))
-    .concat(uploads.filter(u => (u.opened || u.uploaded) >= from && (u.opened || u.uploaded) <= to).map(u => ({ posted: u.opened || u.uploaded, title: u.title + (u.solicitation ? ' (' + u.solicitation + ')' : ''), kind: u.kind || 'Summary of bids', format: /sheet|excel|csv/i.test(u.mime) ? 'Excel/CSV' : 'PDF', source: 'City staff', url: base + '/files/' + u.id })))
+  const rows = Object.values(seen).map(d => ({ docId: 'wp:' + d.id, posted: d.posted, title: d.title, kind: bidKind(d.title), format: /sheet|excel/i.test(d.mime) ? 'Excel' : (/pdf/i.test(d.mime) ? 'PDF' : (d.mime.split('/')[1] || '')), source: 'hilliardohio.gov', url: d.url }))
+    .concat(uploads.filter(u => (u.opened || u.uploaded) >= from && (u.opened || u.uploaded) <= to).map(u => ({ docId: 'up:' + u.id, posted: u.opened || u.uploaded, title: u.title + (u.solicitation ? ' (' + u.solicitation + ')' : ''), kind: u.kind || 'Summary of bids', format: /sheet|excel|csv/i.test(u.mime) ? 'Excel/CSV' : 'PDF', source: 'City staff', url: base + '/files/' + u.id })))
     .concat(BIDTABS.filter(t => t.opened && t.opened >= from && t.opened <= to).map(t => ({
-      posted: t.opened, title: t.title, url: t.pdf ? base + '/bidtabs/' + t.id + '.pdf' : 'https://www.bidexpress.com/solicitations/' + t.id,
+      docId: 'be:' + t.id, posted: t.opened, title: t.title, url: t.pdf ? base + '/bidtabs/' + t.id + '.pdf' : 'https://www.bidexpress.com/solicitations/' + t.id,
       kind: t.pdf ? (t.tab === 'yes' ? 'Bid tabulation' : 'Bid tabulation (responders only)') : 'Solicitation (no bid tab published)',
       format: t.pdf ? (t.xlsx ? 'PDF and Excel' : 'PDF') : 'Bid Express page', source: 'Bid Express',
       bids: t.bids == null ? null : t.bids, low: t.low || '', lowBid: t.lowBid == null ? null : t.lowBid, bidders: t.all || '',
       excel: t.xlsx ? 'Excel' : '', excelUrl: t.xlsx ? base + '/bidtabs/' + t.id + '.xlsx' : '', pdf: !!t.pdf
     })))
     .sort((a, b) => b.posted.localeCompare(a.posted));
+  if (p.docs) {
+    const pick = new Set(String(p.docs).split(',').map(x => x.trim()).filter(Boolean));
+    const before = rows.length; const kept = rows.filter(r => pick.has(r.docId));
+    rows.length = 0; rows.push(...kept);
+    notes.push('Showing the ' + rows.length + ' selected document' + (rows.length === 1 ? '' : 's') + ' of ' + before + ' in this period.');
+  }
   notes.push('Current solicitations and full bid documents are on Bid Express (free account required): https://www.bidexpress.com/businesses/41276/home');
   const columns = [{ key: 'posted', label: 'Posted or bids opened', type: 'date' }, { key: 'title', label: 'Document', link: 'url' }, { key: 'kind', label: 'Kind' },
     { key: 'bids', label: 'Bids received', type: 'number' }, { key: 'low', label: 'Low bidder' }, { key: 'lowBid', label: 'Low bid (base)', type: 'money' },
@@ -662,7 +668,14 @@ async function reportBids(env, p) {
     if (r.source === 'Bid Express') { if (r.pdf) attachUrls.push({ url: r.url, name: fname(r) + '.pdf' }); if (r.excelUrl) attachUrls.push({ url: r.excelUrl, name: fname(r) + '.xlsx' }); }
     else attachUrls.push({ url: r.url, name: fname(r) + (r.format === 'PDF' ? '.pdf' : (/excel/i.test(r.format) ? '.xlsx' : '')) });
   });
-  rows.forEach(r => { delete r.pdf; });
+  // Files behind each row, for "download selected" (fetched by the browser; all CORS-enabled)
+  rows.forEach(r => {
+    const n = fname(r);
+    if (r.source === 'Bid Express') r.docFiles = (r.pdf ? [{ name: n + '.pdf', url: r.url }] : []).concat(r.excelUrl ? [{ name: n + '.xlsx', url: r.excelUrl }] : []);
+    else if (r.source === 'City staff') r.docFiles = [{ name: n + (r.format === 'PDF' ? '.pdf' : '.xlsx'), url: r.url }];
+    else r.docFiles = [{ name: n + (r.format === 'PDF' ? '.pdf' : (/excel/i.test(r.format) ? '.xlsx' : '')), url: base + '/api/doc?u=' + encodeURIComponent(r.url) }];
+    delete r.pdf;
+  });
   return { columns, rows, notes, asOf: new Date().toISOString(), attachUrls };
 }
 
@@ -767,17 +780,17 @@ function viewUrl(env, ds, p) {
   const q = new URLSearchParams(Object.assign({ report: ds }, cleanParams(p)));
   return base + '?' + q;
 }
-function cleanParams(p) { const o = {}; ['range', 'from', 'to', 'types', 'bodies', 'legis'].forEach(k => { if (p && p[k]) o[k] = String(p[k]).slice(0, 300); }); if (o.range !== 'custom') { delete o.from; delete o.to; } return o; }
+function cleanParams(p) { const o = {}; ['range', 'from', 'to', 'types', 'bodies', 'legis', 'docs'].forEach(k => { if (p && p[k]) o[k] = String(p[k]).slice(0, k === 'docs' ? 2000 : 300); }); if (o.range !== 'custom') { delete o.from; delete o.to; } return o; }
 
 async function deliverReport(env, email, ds, p, unsubUrl, label) {
   const rep = await runReport(env, ds, p);
   const name = fileBase(rep);
   const atts = [{ name: name + '.xlsx', content: b64(toXlsx(rep)) }, { name: name + '.csv', content: b64(new TextEncoder().encode(toCsv(rep))) }];
   const docLinks = (rep.attachUrls || []);
-  docLinks.slice(0, 10).forEach(d => atts.push({ url: d.url, name: d.name }));
+  docLinks.slice(0, p.docs ? 20 : 10).forEach(d => atts.push({ url: d.url, name: d.name }));
   const inner = '<p><b>' + esc(rep.title) + '</b><br>' + esc(rep.from) + ' to ' + esc(rep.to) + (label ? ' (' + esc(label) + ')' : '') + '<br>' + rep.rows.length + ' rows. Source: ' + esc(rep.source) + '.</p>' +
-    '<p>The report is attached as Excel and CSV' + (docLinks.length ? ', with up to 10 of the documents attached' : '') + '. <a href="' + esc(viewUrl(env, ds, p)) + '">View it online</a>.</p>' +
-    (docLinks.length > 10 ? '<p>More documents in this report:</p><ul>' + docLinks.slice(10, 60).map(d => '<li><a href="' + esc(d.url) + '">' + esc(d.name) + '</a></li>').join('') + '</ul>' : '') +
+    '<p>The report is attached as Excel and CSV' + (docLinks.length ? (p.docs ? ', with the selected documents attached' + (docLinks.length > 20 ? ' (the first 20; the rest are linked below)' : '') : ', with up to 10 of the documents attached') : '') + '. <a href="' + esc(viewUrl(env, ds, p)) + '">View it online</a>.</p>' +
+    (docLinks.length > (p.docs ? 20 : 10) ? '<p>More documents in this report:</p><ul>' + docLinks.slice(p.docs ? 20 : 10, 60).map(d => '<li><a href="' + esc(d.url) + '">' + esc(d.name) + '</a></li>').join('') + '</ul>' : '') +
     (rep.notes && rep.notes.length ? '<p style="font-size:12px;color:#6b7280">' + rep.notes.map(esc).join('<br>') + '</p>' : '');
   try { await sendMail(env, email, rep.title + ': ' + rep.from + ' to ' + rep.to, mailShell(env, inner, unsubUrl), atts); }
   catch (e) {
@@ -796,6 +809,7 @@ async function handleEmailRequest(env, request, b, isSubscribe) {
   if (!validEmail(email)) return json({ error: 'Enter a valid email address.' }, 400);
   const ds = String(b.dataset || ''); if (!DATASETS[ds]) return json({ error: 'Unknown report.' }, 400);
   const p = cleanParams(b.params || {});
+  if (isSubscribe || ds !== 'bids') delete p.docs;   // a selection is a one-time email of the bids report
   const freq = isSubscribe ? (b.frequency === 'monthly' ? 'monthly' : 'weekly') : null;
   if (isSubscribe && (!p.range || p.range === 'custom')) return json({ error: 'Pick a relative period such as "Last 7 days" or "Last month" for a subscription, so each email covers new records.' }, 400);
   if (!(await turnstileOk(env, request, b.turnstile))) return json({ error: 'Please complete the "verify you are human" check.' }, 400);
@@ -970,11 +984,19 @@ export default {
       }
       if (path === '/confirm') return await handleConfirm(env, url.searchParams.get('t'));
       if (path === '/unsubscribe') return await handleUnsubscribe(env, url.searchParams.get('t'));
+      if (path === '/api/doc' && request.method === 'GET') {
+        // Pass-through for hilliardohio.gov documents so the page can zip selected bids
+        let t; try { t = new URL(url.searchParams.get('u') || ''); } catch (e) { return json({ error: 'bad url' }, 400, env); }
+        if (t.protocol !== 'https:' || !/(^|\.)hilliardohio\.gov$/.test(t.hostname) || !/^\/wp-content\/uploads\//.test(t.pathname)) return json({ error: 'not allowed' }, 403, env);
+        const r = await fetch(t.toString(), { headers: UA, cf: { cacheTtlByStatus: { '200-299': 86400, '300-599': 0 } } });
+        if (!r.ok) return json({ error: 'upstream ' + r.status }, 502, env);
+        return new Response(r.body, { headers: { 'Content-Type': r.headers.get('Content-Type') || 'application/octet-stream', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=3600' } });
+      }
       if (path.startsWith('/files/')) {
         const id = path.slice(7); if (!/^[a-f0-9]{16}$/.test(id)) return new Response('Not found', { status: 404 });
         const { value, metadata } = await env.KV.getWithMetadata('bidfile:' + id, { type: 'arrayBuffer' });
         if (!value) return new Response('Not found', { status: 404 });
-        return new Response(value, { headers: { 'Content-Type': (metadata && metadata.mime) || 'application/octet-stream', 'Content-Disposition': 'inline; filename="' + String((metadata && metadata.name) || 'document').replace(/"/g, '') + '"', 'Cache-Control': 'public, max-age=3600' } });
+        return new Response(value, { headers: { 'Content-Type': (metadata && metadata.mime) || 'application/octet-stream', 'Content-Disposition': 'inline; filename="' + String((metadata && metadata.name) || 'document').replace(/"/g, '') + '"', 'Cache-Control': 'public, max-age=3600', 'Access-Control-Allow-Origin': '*' } });
       }
       if (path === '/cron' && request.method === 'POST') {
         const auth = request.headers.get('Authorization') || '';

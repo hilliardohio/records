@@ -103,6 +103,7 @@
       <a class="btn alt" id="dlx" href="#">Download Excel</a>
       <a class="btn alt" id="dlc" href="#">Download CSV</a>
       <button class="btn alt" id="pdf" type="button">Print or save as PDF</button>
+      <button class="btn alt" id="dlsel" type="button" hidden disabled>Download selected (.zip)</button>
       <button class="btn" id="mailBtn" type="button">Email me this report</button>
     </div>
     <div class="emailbox" id="emailbox">
@@ -121,6 +122,7 @@
       <p class="meta" id="freqHint">You confirm your address once by clicking a link in an email. Every scheduled email has an unsubscribe link.</p>
       <div class="msg" id="mailMsg" role="status"></div>
     </div>
+    <p class="meta" id="selHint" hidden>Tick the bids you want, then download them together as one .zip file or email them to yourself. With nothing ticked, the downloads and email cover every bid in the list.</p>
     <div class="notes" id="notes" hidden></div>
     <div class="tablewrap" id="tablewrap"></div>
     <div id="summary"></div>
@@ -236,13 +238,71 @@ function render(rep, q) {
   }
   if (rep.notes && rep.notes.length) { $('notes').hidden = false; $('notes').innerHTML = rep.notes.map(n => '<p>' + linkify(esc(n)) + '</p>').join(''); }
   if (rep.summary) $('summary').innerHTML = '<details class="summary"><summary>Summary by category (as used for the Dodge, Census and Auditor reports)</summary><div class="tablewrap">' + table(rep.summary.columns, rep.summary.rows) + '</div></details>';
-  $('tablewrap').innerHTML = rep.rows.length ? table(rep.columns, rep.rows) : '<div class="empty">No records match these dates and filters.</div>';
+  const sel = rep.rows.some(r => r.docFiles && r.docFiles.length);
+  $('dlsel').hidden = !sel; $('selHint').hidden = !sel;
+  $('tablewrap').innerHTML = rep.rows.length ? table(rep.columns, rep.rows, sel) : '<div class="empty">No records match these dates and filters.</div>';
+  if (sel) {
+    $('selAll').addEventListener('change', e => { document.querySelectorAll('.pick').forEach(c => c.checked = e.target.checked); onPick(); });
+    document.querySelectorAll('.pick').forEach(c => c.addEventListener('change', onPick));
+  }
+  onPick();
 }
+function picked() { return lastReport ? [...document.querySelectorAll('.pick:checked')].map(c => lastReport.rep.rows[+c.dataset.i]) : []; }
+function pickedQuery() { const q = Object.assign({}, lastReport.q); const p = picked(); if (p.length) q.docs = p.map(r => r.docId).join(','); return q; }
+function onPick() {
+  if (!lastReport) return;
+  const n = picked().length;
+  $('dlsel').disabled = !n; $('dlsel').textContent = n ? 'Download ' + n + ' selected (.zip)' : 'Download selected (.zip)';
+  const api = WORKER + '/api/report?' + new URLSearchParams(pickedQuery());
+  $('dlx').href = api + '&format=xlsx'; $('dlc').href = api + '&format=csv';
+  if (n) { $('freq').value = 'once'; $('freq').disabled = true; $('freqHint').textContent = 'The ' + n + ' selected bid' + (n === 1 ? '' : 's') + ' will be emailed to you once. Untick them all to schedule a weekly or monthly email instead.'; }
+  else if ($('freq').disabled) { $('freq').disabled = false; $('freq').dispatchEvent(new Event('change')); }
+}
+
+/* Download the ticked bids as one .zip (built in the browser; files are stored, not compressed) */
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(b) { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+function makeZip(files) {
+  const enc = new TextEncoder(), parts = [], central = []; let off = 0;
+  const u16 = v => [v & 255, (v >> 8) & 255], u32 = v => [v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >>> 24) & 255];
+  for (const f of files) {
+    const name = enc.encode(f.name), crc = crc32(f.data), sz = f.data.length;
+    const common = [...u16(20), ...u16(0x0800), ...u16(0), ...u16(0), ...u16(0x21), ...u32(crc), ...u32(sz), ...u32(sz), ...u16(name.length), ...u16(0)];
+    const local = new Uint8Array([0x50, 0x4b, 0x03, 0x04, ...common]);
+    parts.push(local, name, f.data);
+    central.push(new Uint8Array([0x50, 0x4b, 0x01, 0x02, ...u16(20), ...common, ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(off)]), name);
+    off += local.length + name.length + sz;
+  }
+  const cdLen = central.reduce((a, b) => a + b.length, 0);
+  const end = new Uint8Array([0x50, 0x4b, 0x05, 0x06, ...u16(0), ...u16(0), ...u16(files.length), ...u16(files.length), ...u32(cdLen), ...u32(off), ...u16(0)]);
+  return new Blob([...parts, ...central, end], { type: 'application/zip' });
+}
+$('dlsel').addEventListener('click', async () => {
+  const rows = picked(); if (!rows.length) return;
+  const btn = $('dlsel'), label = btn.textContent; btn.disabled = true;
+  const files = [], failed = [], used = {};
+  let i = 0;
+  for (const r of rows) for (const f of r.docFiles) {
+    btn.textContent = 'Fetching ' + (++i) + '…';
+    try {
+      const res = await fetch(f.url); if (!res.ok) throw new Error(res.status);
+      let name = f.name; if (used[name]) name = name.replace(/(\.[^.]+)?$/, ' (' + (++used[f.name]) + ')$1'); else used[name] = 1;
+      files.push({ name, data: new Uint8Array(await res.arrayBuffer()) });
+    } catch (e) { failed.push(f.name); }
+  }
+  if (files.length) {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(makeZip(files));
+    a.download = 'Hilliard-bids-' + new Date().toISOString().slice(0, 10) + '.zip'; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
+  btn.textContent = label; btn.disabled = false;
+  if (failed.length) alert(failed.length + ' file(s) could not be downloaded and were left out: ' + failed.join(', '));
+});
 function fmtDate(s) { if (!s) return ''; const d = new Date(s + 'T12:00:00'); return isNaN(d) ? s : d.toLocaleDateString('en-US', { month:'short', day:'numeric', year:'numeric' }); }
 function linkify(s) { return s.replace(/https:\/\/[^\s<]+/g, u => '<a href="' + u + '" target="_blank" rel="noopener">' + u + '</a>'); }
-function table(cols, rows) {
-  const head = '<tr>' + cols.map(c => '<th scope="col">' + esc(c.label) + '</th>').join('') + '</tr>';
-  const body = rows.map(r => '<tr>' + cols.map(c => {
+function table(cols, rows, sel) {
+  const head = '<tr>' + (sel ? '<th scope="col"><input type="checkbox" id="selAll" aria-label="Select all"></th>' : '') + cols.map(c => '<th scope="col">' + esc(c.label) + '</th>').join('') + '</tr>';
+  const body = rows.map((r, i) => '<tr>' + (sel ? '<td>' + (r.docFiles && r.docFiles.length ? '<input type="checkbox" class="pick" data-i="' + i + '" aria-label="Select ' + esc(r.title || '') + '">' : '') + '</td>' : '') + cols.map(c => {
     let v = r[c.key];
     const cls = (c.type === 'money' || c.type === 'number') ? ' class="num"' : '';
     if (c.type === 'money') v = money(v); else if (c.type === 'number') v = number(v); else if (c.type === 'date') v = fmtDate(v);
@@ -267,7 +327,7 @@ $('send').addEventListener('click', async () => {
   if (!lastReport) return;
   const email = $('email').value.trim(), freq = $('freq').value;
   const msg = $('mailMsg'); msg.className = 'msg'; msg.textContent = 'Sending…';
-  const body = { email, dataset: lastReport.q.dataset, params: lastReport.q, frequency: freq };
+  const body = { email, dataset: lastReport.q.dataset, params: pickedQuery(), frequency: freq };
   if (CONFIG.turnstileSiteKey && window.turnstile && tsWidget != null) body.turnstile = window.turnstile.getResponse(tsWidget);
   try {
     const r = await fetch(WORKER + (freq === 'once' ? '/api/email' : '/api/subscribe'), { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify(body) });
