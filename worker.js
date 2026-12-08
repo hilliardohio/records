@@ -120,7 +120,7 @@ const token = () => [...crypto.getRandomValues(new Uint8Array(18))].map(x => x.t
 const normEmail = e => String(e || '').trim().toLowerCase();
 const validEmail = e => /^[^\s@<>"',;]{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,}$/i.test(e);
 
-function resolveRange(p) {
+function resolveRange(p, maxDays) {
   const today = todayET();
   const r = (p && p.range) || 'custom';
   if (/^\d+d$/.test(r)) return { from: addDays(today, -parseInt(r, 10)), to: today, range: r };
@@ -134,7 +134,8 @@ function resolveRange(p) {
   let from = isYmd(p && p.from) ? p.from : addDays(today, -90);
   let to = isYmd(p && p.to) ? p.to : today;
   if (from > to) [from, to] = [to, from];
-  if (addDays(from, 800) < to) from = addDays(to, -800);   // cap custom ranges at ~2 years
+  const cap = maxDays || 800;   // custom ranges: ~2 years, longer for bid tabs (all from one index)
+  if (addDays(from, cap) < to) from = addDays(to, -cap);
   return { from, to, range: 'custom' };
 }
 
@@ -624,7 +625,7 @@ async function reportLegislation(env, p) {
 const BID_TERMS = ['bid tabulation', 'bid tab', 'bid summary', 'summary of bids', 'bid results', 'notice of commencement'];
 function bidKind(t) { return /commencement|\bNOC\b/i.test(t) ? 'Notice of Commencement' : (/summar/i.test(t) ? 'Summary of bids' : (/tab/i.test(t) ? 'Bid tabulation' : 'Bid document')); }
 async function reportBids(env, p) {
-  const { from, to } = resolveRange(p);
+  const { from, to } = resolveRange(p, 4000);
   const seen = {}; const notes = [];
   await Promise.all(BID_TERMS.map(async term => {
     for (let page = 1; page <= 5; page++) {
@@ -672,7 +673,7 @@ async function runReport(env, ds, p) {
   else if (ds === 'meetings') out = await reportMeetings(env, p);
   else if (ds === 'legislation') out = await reportLegislation(env, p);
   else out = await reportBids(env, p);
-  const rr = resolveRange(p);
+  const rr = resolveRange(p, ds === 'bids' ? 4000 : 800);
   if (out.rows.length > 5000) { out.notes.push('Showing the first 5,000 rows.'); out.rows = out.rows.slice(0, 5000); }
   return Object.assign({ dataset: ds, title: def.title, source: def.source, from: rr.from, to: rr.to, range: rr.range, rangeLabel: RANGES[rr.range] || '' }, out);
 }
